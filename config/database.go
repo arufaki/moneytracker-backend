@@ -54,6 +54,26 @@ func ConnectDatabase() {
 	DB = database
 }
 
+// ShouldRunMigration reports whether auto-migration should run on startup.
+//
+// On Vercel, every cold start re-runs the full AutoMigrate before serving any
+// request. When Neon is asleep (free tier auto-suspends after idle), the
+// dozens of information_schema queries take longer than the Hobby 10s
+// function limit and Vercel kills the function (500 FUNCTION_INVOCATION_FAILED).
+// Tables already exist in production, so migration is skipped on Vercel
+// unless explicitly requested with RUN_MIGRATION=true.
+// Local runs keep the old behavior: migration runs by default.
+func ShouldRunMigration() bool {
+	if os.Getenv("RUN_MIGRATION") == "true" {
+		return true
+	}
+	if os.Getenv("RUN_MIGRATION") == "false" {
+		return false
+	}
+	// Vercel sets VERCEL=1 automatically.
+	return os.Getenv("VERCEL") == ""
+}
+
 // MigrateAndSeed menjalankan auto-migration dan seeding data default
 func MigrateAndSeed(db *gorm.DB) {
 	// Auto-migrate semua model

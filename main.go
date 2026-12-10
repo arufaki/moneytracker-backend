@@ -38,7 +38,10 @@ func main() {
 	config.ConnectDatabase()
 
 	// Run migrations and seed default data
-	config.MigrateAndSeed(config.DB)
+	// (skipped on Vercel cold starts, see config.ShouldRunMigration)
+	if config.ShouldRunMigration() {
+		config.MigrateAndSeed(config.DB)
+	}
 
 	// --- Dependency Injection (manual wiring) ---
 	// Repositories

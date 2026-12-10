@@ -831,9 +831,17 @@ SMTP_FROM=
 
 # URL frontend untuk redirect setelah OAuth
 FRONTEND_URL=http://localhost:3000
+
+# Migrasi database otomatis (default: jalan saat bukan di Vercel).
+# Di Vercel, migrasi dilewati supaya cold start tidak melebihi batas 10 detik
+# paket Hobby saat Neon dingin. Isi "true" untuk memaksa migrasi sekali
+# (misal setelah ada perubahan model), lalu kembalikan ke kosong/false.
+RUN_MIGRATION=
 ```
 
 Migrasi tabel dan seeding data default akan dilakukan secara otomatis saat server pertama kali dijalankan.
+
+**Catatan Vercel:** di production (Vercel), migrasi otomatis dilewati supaya cold start tetap cepat — tabel sudah ada di Neon. Kalau ada perubahan model yang butuh migrasi, set `RUN_MIGRATION=true` di environment variables Vercel, deploy ulang sekali, lalu hapus lagi. Function Vercel juga dipin ke region `sin1` (dekat Neon Singapore) lewat `vercel.json`.
 
 **Catatan SMTP:** Jika `SMTP_HOST` tidak diisi, sistem tidak mengirim email sungguhan. Token verifikasi dicetak ke log console sehingga tetap bisa digunakan untuk development.
 

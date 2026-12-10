@@ -27,7 +27,9 @@ func initApp() {
 	app.Use(gin.Recovery())
 
 	config.ConnectDatabase()
-	config.MigrateAndSeed(config.DB)
+	if config.ShouldRunMigration() {
+		config.MigrateAndSeed(config.DB)
+	}
 
 	walletRepo := repositories.NewWalletRepository(config.DB)
 	categoryRepo := repositories.NewCategoryRepository(config.DB)
