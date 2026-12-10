@@ -3,11 +3,50 @@ package middleware
 import (
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+// CORS allows the MoneyTracker frontend to call the API from the browser.
+// Allowed: production frontend, Vercel preview deployments, local Vite dev,
+// plus FRONTEND_URL from env when set. No credentials: auth uses Bearer tokens.
+func CORS() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		origin := c.Request.Header.Get("Origin")
+		if allowedOrigin(origin) {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Vary", "Origin")
+		}
+		if c.Request.Method == http.MethodOptions {
+			if allowedOrigin(origin) {
+				c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization, Accept")
+				c.Header("Access-Control-Max-Age", "86400")
+			}
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
+func allowedOrigin(origin string) bool {
+	if origin == "https://moneytracker-frontend-five.vercel.app" || origin == "http://localhost:5173" {
+		return true
+	}
+	// shortcut: Vercel preview deployments share this prefix; tighten if a custom domain is added.
+	if strings.HasPrefix(origin, "https://moneytracker-frontend-") && strings.HasSuffix(origin, ".vercel.app") {
+		return true
+	}
+	if frontendURL := os.Getenv("FRONTEND_URL"); frontendURL != "" && origin == frontendURL {
+		return true
+	}
+	return false
+}
 
 // MaxBodySize limits the request body size.
 func MaxBodySize(limit int64) gin.HandlerFunc {

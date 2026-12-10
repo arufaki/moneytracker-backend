@@ -7,6 +7,7 @@ import (
 	"money-tracker-ai/config"
 	"money-tracker-ai/controllers"
 	_ "money-tracker-ai/docs"
+	"money-tracker-ai/middleware"
 	"money-tracker-ai/repositories"
 	"money-tracker-ai/routes"
 	"money-tracker-ai/services"
@@ -25,6 +26,7 @@ func initApp() {
 	gin.SetMode(gin.ReleaseMode)
 	app = gin.New()
 	app.Use(gin.Recovery())
+	app.Use(middleware.CORS())
 
 	config.ConnectDatabase()
 	if config.ShouldRunMigration() {

@@ -77,6 +77,7 @@ func main() {
 
 	// Setup Gin router
 	r := gin.Default()
+	r.Use(middleware.CORS())
 	r.Use(middleware.MaxBodySize(1024 * 1024)) // Global 1MB body limit
 
 	// Swagger UI route
