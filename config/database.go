@@ -76,26 +76,6 @@ func ShouldRunMigration() bool {
 
 // MigrateAndSeed menjalankan auto-migration dan seeding data default
 func MigrateAndSeed(db *gorm.DB) {
-	// Fresh migration (Issue #37): drop all tables except users, then recreate
-	// via AutoMigrate below. One-shot, gated by FRESH_MIGRATION=true; only
-	// runs when migration itself runs (RUN_MIGRATION=true on Vercel).
-	if os.Getenv("FRESH_MIGRATION") == "true" {
-		// Children first: transactions reference wallets and categories.
-		for _, model := range []interface{}{
-			&models.Transaction{},
-			&models.AILog{},
-			&models.EmailVerification{},
-			&models.RefreshToken{},
-			&models.Wallet{},
-			&models.Category{},
-		} {
-			if err := db.Migrator().DropTable(model); err != nil {
-				log.Fatal("Failed to drop table:", err)
-			}
-		}
-		fmt.Println("Fresh migration: tables dropped")
-	}
-
 	// Auto-migrate semua model
 	err := db.AutoMigrate(
 		&models.User{},
