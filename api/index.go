@@ -33,9 +33,16 @@ func initApp() {
 		config.MigrateAndSeed(config.DB)
 	}
 
+	userRepo := repositories.NewUserRepository(config.DB)
+	emailVerifRepo := repositories.NewEmailVerificationRepository(config.DB)
+	refreshRepo := repositories.NewRefreshTokenRepository(config.DB)
 	walletRepo := repositories.NewWalletRepository(config.DB)
 	categoryRepo := repositories.NewCategoryRepository(config.DB)
 
+	// Services
+	emailSvc := services.NewEmailService()
+	oauthSvc := services.NewOAuthService()
+	authSvc := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, emailSvc, oauthSvc)
 	walletSvc := services.NewWalletService(walletRepo)
 	categorySvc := services.NewCategoryService(categoryRepo)
 
@@ -46,6 +53,7 @@ func initApp() {
 	analyticsSvc := services.NewAnalyticsService(config.DB)
 
 	rootCtrl := controllers.NewRootController()
+	authCtrl := controllers.NewAuthController(authSvc, oauthSvc)
 	walletCtrl := controllers.NewWalletController(walletSvc)
 	categoryCtrl := controllers.NewCategoryController(categorySvc)
 	chatCtrl := controllers.NewChatController(transactionSvc)
@@ -74,6 +82,7 @@ func initApp() {
 
 	routes.SetupRoutes(app, routes.RouterConfig{
 		RootController:      rootCtrl,
+		AuthController:      authCtrl,
 		WalletController:    walletCtrl,
 		CategoryController:  categoryCtrl,
 		ChatController:      chatCtrl,
