@@ -30,7 +30,7 @@ func (s *emailService) SendVerificationEmail(to, name, token string) error {
 		frontendURL = "http://localhost:3000"
 	}
 
-	verifyLink := fmt.Sprintf("%s/auth/verify?token=%s", frontendURL, token)
+	verifyLink := fmt.Sprintf("%s/verify?token=%s", frontendURL, token)
 
 	if smtpHost == "" {
 		log.Printf("[EMAIL MOCK] Verification email for %s (%s): %s", name, to, verifyLink)
