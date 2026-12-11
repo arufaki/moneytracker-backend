@@ -21,7 +21,7 @@ func TestSetRefreshCookieAttributes(t *testing.T) {
 		"Path=/auth/",
 		"HttpOnly",
 		"Secure",
-		"SameSite=None",
+		"SameSite=Lax",
 		"Max-Age=604800", // 7 hari, default REFRESH_TOKEN_EXPIRY_DAYS
 	} {
 		if !strings.Contains(cookie, want) {

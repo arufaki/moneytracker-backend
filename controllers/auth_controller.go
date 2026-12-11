@@ -54,16 +54,17 @@ func refreshCookieMaxAgeSeconds() int {
 }
 
 // setRefreshCookie stores the refresh token where JS cannot read it.
-// SameSite=None + Secure is required: frontend and backend live on
-// different vercel.app subdomains (cross-site), so Lax/Strict would
-// silently drop the cookie on refresh. Path=/auth/ narrows it to auth.
+// SameSite=Lax + Secure: the backend is proxied through the frontend
+// domain (vercel.json rewrites), so all API calls are same-site and the
+// cookie is first-party; Lax keeps it out of cross-site requests.
+// Path=/auth/ narrows it to auth.
 func setRefreshCookie(c *gin.Context, token string) {
-	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(refreshCookieName, token, refreshCookieMaxAgeSeconds(), "/auth/", "", true, true)
 }
 
 func clearRefreshCookie(c *gin.Context) {
-	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(refreshCookieName, "", -1, "/auth/", "", true, true)
 }
 
