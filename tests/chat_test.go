@@ -308,4 +308,24 @@ func TestChat(t *testing.T) {
 		config.DB.Model(&models.Wallet{}).Where("name = ? AND user_id = ?", "OldWallet", DefaultTestUser.ID).Count(&count)
 		assert.Equal(t, int64(0), count)
 	})
+
+	t.Run("Skenario 8.12: Sapaan dibalas ramah (conversation intent)", func(t *testing.T) {
+		CleanDatabase()
+
+		msg := "Halo"
+		mockAIService.ExpectedCalls = nil
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything).Return(&models.ParsedIntent{
+			Intent: models.IntentConversation,
+			Reply:  "Halo! Saya Money Tracker AI.",
+		}, nil).Once()
+
+		w := DoRequest("POST", "/api/chat", map[string]interface{}{"message": msg}, "10.0.1.9")
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var response map[string]interface{}
+		err := json.Unmarshal(w.Body.Bytes(), &response)
+		assert.NoError(t, err)
+		assert.True(t, response["success"].(bool))
+		assert.Contains(t, response["message"].(string), "Halo! Saya Money Tracker AI.")
+	})
 }

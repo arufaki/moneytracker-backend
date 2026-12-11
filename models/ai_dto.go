@@ -22,6 +22,7 @@ const (
 	IntentRecordTransaction IntentType = "record_transaction"
 	IntentManageWallet      IntentType = "manage_wallet"
 	IntentUnknown           IntentType = "unknown"
+	IntentConversation      IntentType = "conversation"
 )
 
 type ParsedAction struct {
@@ -37,7 +38,5 @@ type ParsedAction struct {
 type ParsedIntent struct {
 	Intent  IntentType     `json:"intent"`
 	Actions []ParsedAction `json:"actions"`
+	Reply   string         `json:"reply,omitempty"`
 }
-
-
-

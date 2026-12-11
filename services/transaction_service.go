@@ -235,6 +235,17 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 			ParsedIntent:  intent,
 		}, nil
 
+	case models.IntentConversation:
+		msg := strings.TrimSpace(intent.Reply)
+		if msg == "" {
+			msg = "Halo! Saya Money Tracker AI. Tulis transaksimu dengan bahasa sehari-hari, atau kirim /help untuk panduan."
+		}
+		return &models.ChatResponse{
+			Success:      true,
+			Message:      msg,
+			ParsedIntent: intent,
+		}, nil
+
 	default:
 		return &models.ChatResponse{
 			Success:      false,
