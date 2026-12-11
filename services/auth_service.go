@@ -179,6 +179,11 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 	return s.issueTokens(user.ID)
 }
 
+// refreshGracePeriod: token lama tetap berlaku sekian lama setelah
+// rotasi, supaya retry setelah respons hilang (timeout) atau refresh
+// dari tab lain tidak langsung logout.
+const refreshGracePeriod = 60 * time.Second
+
 func (s *authService) RefreshToken(rawRefreshToken string) (string, string, error) {
 	hashed := hashToken(rawRefreshToken)
 	rt, err := s.refreshRepo.FindByToken(hashed)
@@ -194,8 +199,16 @@ func (s *authService) RefreshToken(rawRefreshToken string) (string, string, erro
 		return "", "", errors.New("refresh token expired")
 	}
 
-	// Token rotation
-	_ = s.refreshRepo.DeleteByToken(hashed)
+	// Rotasi dengan grace period singkat: token lama tetap berlaku
+	// 60 detik setelah rotasi, supaya retry setelah respons hilang
+	// (timeout) atau refresh dari tab lain tidak langsung logout.
+	// Hanya rotasi pertama yang memendekkan expiry; pemakaian ulang
+	// dalam masa grace tidak memperpanjang jendela. Tanpa perubahan
+	// skema: memakai kolom ExpiresAt yang sudah ada.
+	if time.Until(rt.ExpiresAt) > 2*time.Minute {
+		rt.ExpiresAt = time.Now().Add(refreshGracePeriod)
+		_ = s.refreshRepo.Update(rt)
+	}
 
 	return s.issueTokens(rt.UserID)
 }
