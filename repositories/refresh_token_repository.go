@@ -9,6 +9,7 @@ import (
 type RefreshTokenRepository interface {
 	Create(rt *models.RefreshToken) error
 	FindByToken(hashedToken string) (*models.RefreshToken, error)
+	Update(rt *models.RefreshToken) error
 	DeleteByToken(hashedToken string) error
 	DeleteByUserID(userID uint) error
 }
@@ -32,6 +33,10 @@ func (r *refreshTokenRepository) FindByToken(hashedToken string) (*models.Refres
 		return nil, err
 	}
 	return &rt, nil
+}
+
+func (r *refreshTokenRepository) Update(rt *models.RefreshToken) error {
+	return r.db.Save(rt).Error
 }
 
 func (r *refreshTokenRepository) DeleteByToken(hashedToken string) error {
