@@ -13,18 +13,21 @@ import (
 
 // CORS allows the MoneyTracker frontend to call the API from the browser.
 // Allowed: production frontend, Vercel preview deployments, local Vite dev,
-// plus FRONTEND_URL from env when set. No credentials: auth uses Bearer tokens.
+// plus FRONTEND_URL from env when set. Credentials allowed: the refresh
+// token travels in an HttpOnly cookie, so the browser needs
+// Access-Control-Allow-Credentials with a specific (never '*') origin.
 func CORS() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.Request.Header.Get("Origin")
-		if allowedOrigin(origin) {
+		if AllowedOrigin(origin) {
 			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Credentials", "true")
 			c.Header("Vary", "Origin")
 		}
 		if c.Request.Method == http.MethodOptions {
-			if allowedOrigin(origin) {
+			if AllowedOrigin(origin) {
 				c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization, Accept")
+				c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization, Accept, X-Requested-With")
 				c.Header("Access-Control-Max-Age", "86400")
 			}
 			c.AbortWithStatus(http.StatusNoContent)
@@ -34,7 +37,7 @@ func CORS() gin.HandlerFunc {
 	}
 }
 
-func allowedOrigin(origin string) bool {
+func AllowedOrigin(origin string) bool {
 	if origin == "https://moneytracker-frontend-five.vercel.app" || origin == "http://localhost:5173" {
 		return true
 	}

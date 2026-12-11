@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 
+	"money-tracker-ai/middleware"
 	"money-tracker-ai/services"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +36,64 @@ type LoginInput struct {
 }
 
 type RefreshInput struct {
-	RefreshToken string `json:"refresh_token" binding:"required"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+const refreshCookieName = "refresh_token"
+
+// refreshCookieMaxAgeSeconds matches REFRESH_TOKEN_EXPIRY_DAYS (default 7),
+// the same lifetime the auth service stores in the DB.
+func refreshCookieMaxAgeSeconds() int {
+	days := 7
+	if v := os.Getenv("REFRESH_TOKEN_EXPIRY_DAYS"); v != "" {
+		if d, err := strconv.Atoi(v); err == nil && d > 0 {
+			days = d
+		}
+	}
+	return days * 24 * 3600
+}
+
+// setRefreshCookie stores the refresh token where JS cannot read it.
+// SameSite=None + Secure is required: frontend and backend live on
+// different vercel.app subdomains (cross-site), so Lax/Strict would
+// silently drop the cookie on refresh. Path=/auth/ narrows it to auth.
+func setRefreshCookie(c *gin.Context, token string) {
+	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetCookie(refreshCookieName, token, refreshCookieMaxAgeSeconds(), "/auth/", "", true, true)
+}
+
+func clearRefreshCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteNoneMode)
+	c.SetCookie(refreshCookieName, "", -1, "/auth/", "", true, true)
+}
+
+// refreshTokenFromRequest returns the refresh token, preferring the
+// HttpOnly cookie. fromCookie reports whether it came from the cookie.
+// Body fallback keeps the pre-cookie frontend working during transition.
+func refreshTokenFromRequest(c *gin.Context) (token string, fromCookie bool) {
+	if cookie, err := c.Cookie(refreshCookieName); err == nil && cookie != "" {
+		return cookie, true
+	}
+	var input RefreshInput
+	if err := c.ShouldBindJSON(&input); err == nil && input.RefreshToken != "" {
+		return input.RefreshToken, false
+	}
+	return "", false
+}
+
+// requireCookieCSRF enforces the CSRF defense for cookie-authenticated
+// refresh/logout: the credential is ambient (auto-sent cross-site), so
+// the request must carry the custom header a form post cannot set, and
+// its Origin (when present) must be an allowed frontend origin.
+// Body-token requests skip this: the token value itself is the secret.
+func requireCookieCSRF(c *gin.Context) bool {
+	if c.GetHeader("X-Requested-With") != "XMLHttpRequest" {
+		return false
+	}
+	if origin := c.GetHeader("Origin"); origin != "" && !middleware.AllowedOrigin(origin) {
+		return false
+	}
+	return true
 }
 
 func (ctrl *AuthController) Register(c *gin.Context) {
@@ -80,9 +139,9 @@ func (ctrl *AuthController) Login(c *gin.Context) {
 		return
 	}
 
+	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusOK, gin.H{
-		"access_token":  access,
-		"refresh_token": refresh,
+		"access_token": access,
 	})
 }
 
@@ -109,40 +168,48 @@ func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
 		frontendURL = "http://localhost:3000"
 	}
 
-	redirectTarget := fmt.Sprintf("%s/auth/callback?access_token=%s&refresh_token=%s", frontendURL, access, refresh)
+	setRefreshCookie(c, refresh)
+	redirectTarget := fmt.Sprintf("%s/auth/callback?access_token=%s", frontendURL, access)
 	c.Redirect(http.StatusTemporaryRedirect, redirectTarget)
 }
 
 func (ctrl *AuthController) Refresh(c *gin.Context) {
-	var input RefreshInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	token, fromCookie := refreshTokenFromRequest(c)
+	if token == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Refresh token is required"})
+		return
+	}
+	if fromCookie && !requireCookieCSRF(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Invalid request origin"})
 		return
 	}
 
-	access, refresh, err := ctrl.authSvc.RefreshToken(input.RefreshToken)
+	access, refresh, err := ctrl.authSvc.RefreshToken(token)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 		return
 	}
 
+	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusOK, gin.H{
-		"access_token":  access,
-		"refresh_token": refresh,
+		"access_token": access,
 	})
 }
 
 func (ctrl *AuthController) Logout(c *gin.Context) {
-	var input RefreshInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	token, fromCookie := refreshTokenFromRequest(c)
+	if fromCookie && !requireCookieCSRF(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Invalid request origin"})
 		return
 	}
-
-	if err := ctrl.authSvc.Logout(input.RefreshToken); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+	// No token at all: nothing to revoke, still clear the cookie.
+	if token != "" {
+		if err := ctrl.authSvc.Logout(token); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
 	}
 
+	clearRefreshCookie(c)
 	c.JSON(http.StatusOK, gin.H{"message": "Logged out successfully"})
 }
