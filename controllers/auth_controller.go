@@ -170,7 +170,7 @@ func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
 	}
 
 	setRefreshCookie(c, refresh)
-	redirectTarget := fmt.Sprintf("%s/auth/callback?access_token=%s", frontendURL, access)
+	redirectTarget := fmt.Sprintf("%s/auth-callback?access_token=%s", frontendURL, access)
 	c.Redirect(http.StatusTemporaryRedirect, redirectTarget)
 }
 
