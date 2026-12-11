@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -55,6 +56,41 @@ func TestCORS(t *testing.T) {
 		}
 		if got := w.Header().Get("Access-Control-Allow-Methods"); got == "" {
 			t.Fatal("expected Allow-Methods header for preflight, got none")
+		}
+	})
+
+	t.Run("allowed origin gets Access-Control-Allow-Credentials", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/ping", nil)
+		req.Header.Set("Origin", "https://moneytracker-frontend-five.vercel.app")
+		r.ServeHTTP(w, req)
+		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+			t.Fatalf("expected Allow-Credentials true for allowed origin, got %q", got)
+		}
+	})
+
+	t.Run("unknown origin gets no Access-Control-Allow-Credentials", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/ping", nil)
+		req.Header.Set("Origin", "https://evil.example.com")
+		r.ServeHTTP(w, req)
+		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Fatalf("expected no Allow-Credentials for unknown origin, got %q", got)
+		}
+	})
+
+	t.Run("preflight allows X-Requested-With and credentials", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodOptions, "/ping", nil)
+		req.Header.Set("Origin", "http://localhost:5173")
+		req.Header.Set("Access-Control-Request-Method", "POST")
+		req.Header.Set("Access-Control-Request-Headers", "X-Requested-With")
+		r.ServeHTTP(w, req)
+		if got := w.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "X-Requested-With") {
+			t.Fatalf("expected Allow-Headers to include X-Requested-With, got %q", got)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+			t.Fatalf("expected Allow-Credentials true for preflight, got %q", got)
 		}
 	})
 }
