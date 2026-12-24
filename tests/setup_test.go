@@ -75,6 +75,7 @@ func SetupTestRouter() {
 	categoryCtrl := controllers.NewCategoryController(categorySvc)
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
+	transactionCtrl := controllers.NewTransactionController(transactionSvc)
 
 	testRouter = gin.Default()
 
@@ -91,12 +92,13 @@ func SetupTestRouter() {
 	})
 
 	routes.SetupRoutes(testRouter, routes.RouterConfig{
-		RootController:      rootCtrl,
-		AuthController:      authCtrl,
-		WalletController:    walletCtrl,
-		CategoryController:  categoryCtrl,
-		ChatController:      chatCtrl,
-		AnalyticsController: analyticsCtrl,
+		RootController:        rootCtrl,
+		AuthController:        authCtrl,
+		WalletController:      walletCtrl,
+		CategoryController:    categoryCtrl,
+		ChatController:        chatCtrl,
+		AnalyticsController:   analyticsCtrl,
+		TransactionController: transactionCtrl,
 	})
 }
 

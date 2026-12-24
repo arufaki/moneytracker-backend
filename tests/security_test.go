@@ -34,7 +34,7 @@ func TestSecurityHardening(t *testing.T) {
 		reqBody := map[string]interface{}{"message": "test rate limit"}
 		testIP := "10.0.0.4"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", "test rate limit", mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", "test rate limit", mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentUnknown,
 		}, nil).Maybe()
 		var lastCode int

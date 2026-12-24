@@ -74,6 +74,7 @@ func main() {
 	categoryCtrl := controllers.NewCategoryController(categorySvc)
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
+	transactionCtrl := controllers.NewTransactionController(transactionSvc)
 
 	// Setup Gin router
 	r := gin.Default()
@@ -99,12 +100,13 @@ func main() {
 
 	// Register all API routes
 	routes.SetupRoutes(r, routes.RouterConfig{
-		RootController:      rootCtrl,
-		AuthController:      authCtrl,
-		WalletController:    walletCtrl,
-		CategoryController:  categoryCtrl,
-		ChatController:      chatCtrl,
-		AnalyticsController: analyticsCtrl,
+		RootController:        rootCtrl,
+		AuthController:        authCtrl,
+		WalletController:      walletCtrl,
+		CategoryController:    categoryCtrl,
+		ChatController:        chatCtrl,
+		AnalyticsController:   analyticsCtrl,
+		TransactionController: transactionCtrl,
 	})
 
 	// Start server

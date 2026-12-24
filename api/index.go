@@ -58,6 +58,7 @@ func initApp() {
 	categoryCtrl := controllers.NewCategoryController(categorySvc)
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
+	transactionCtrl := controllers.NewTransactionController(transactionSvc)
 
 	// Swagger UI route
 	app.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
@@ -81,12 +82,13 @@ func initApp() {
 	})
 
 	routes.SetupRoutes(app, routes.RouterConfig{
-		RootController:      rootCtrl,
-		AuthController:      authCtrl,
-		WalletController:    walletCtrl,
-		CategoryController:  categoryCtrl,
-		ChatController:      chatCtrl,
-		AnalyticsController: analyticsCtrl,
+		RootController:        rootCtrl,
+		AuthController:        authCtrl,
+		WalletController:      walletCtrl,
+		CategoryController:    categoryCtrl,
+		ChatController:        chatCtrl,
+		AnalyticsController:   analyticsCtrl,
+		TransactionController: transactionCtrl,
 	})
 }
 

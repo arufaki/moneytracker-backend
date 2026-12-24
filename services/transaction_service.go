@@ -16,6 +16,8 @@ import (
 
 type TransactionService interface {
 	ProcessChatMessage(userID uint, userMessage string) (*models.ChatResponse, error)
+	ListTransactions(userID uint, limit, offset int) (*models.TransactionListResponse, error)
+	CancelTransaction(userID, transactionID uint) (*models.CancelTransactionResult, error)
 }
 
 type transactionService struct {
@@ -63,7 +65,29 @@ func (s *transactionService) getOrCreateWallet(userID uint, rawName string, init
 }
 
 func (s *transactionService) ProcessChatMessage(userID uint, userMessage string) (*models.ChatResponse, error) {
-	intent, err := s.aiSvc.ParseIntentPrompt(userMessage, userID)
+	// Give the AI the user's existing wallet/category names (names only,
+	// never balances) so it reuses their exact spelling instead of creating
+	// near-duplicates. A lookup failure only loses that hint.
+	walletNames := []string{}
+	if wallets, err := s.walletRepo.FindAll(userID); err != nil {
+		log.Printf("[WARN] failed to load wallet names for AI prompt: %v", err)
+	} else {
+		for _, wallet := range wallets {
+			walletNames = append(walletNames, wallet.Name)
+		}
+		walletNames = dedupeNames(walletNames)
+	}
+	categoryNames := []string{}
+	if categories, err := s.categoryRepo.FindAll(userID); err != nil {
+		log.Printf("[WARN] failed to load category names for AI prompt: %v", err)
+	} else {
+		for _, category := range categories {
+			categoryNames = append(categoryNames, category.Name)
+		}
+		categoryNames = dedupeNames(categoryNames)
+	}
+
+	intent, err := s.aiSvc.ParseIntentPrompt(userMessage, userID, walletNames, categoryNames)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse intent: %w", err)
 	}
@@ -235,6 +259,40 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 			ParsedIntent:  intent,
 		}, nil
 
+	case models.IntentQueryFinance:
+		msg, success, err := s.handleFinanceQuery(userID, intent.Query)
+		if err != nil {
+			return nil, err
+		}
+		return &models.ChatResponse{
+			Success:      success,
+			Message:      msg,
+			ParsedIntent: intent,
+		}, nil
+
+	case models.IntentCancelTransaction:
+		result, err := s.cancelLatestTransaction(userID)
+		if err != nil {
+			if errors.Is(err, ErrNoTransactionToCancel) ||
+				errors.Is(err, ErrTransactionNotFound) ||
+				errors.Is(err, ErrCancelInsufficientBalance) ||
+				errors.Is(err, ErrTransferPairNotFound) {
+				return &models.ChatResponse{
+					Success:      false,
+					Message:      err.Error(),
+					ParsedIntent: intent,
+				}, nil
+			}
+			return nil, err
+		}
+		updatedWallet := result.Wallets[0]
+		return &models.ChatResponse{
+			Success:       true,
+			Message:       cancelSuccessMessage(result),
+			UpdatedWallet: &updatedWallet,
+			ParsedIntent:  intent,
+		}, nil
+
 	case models.IntentConversation:
 		msg := strings.TrimSpace(intent.Reply)
 		if msg == "" {
@@ -249,7 +307,7 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 	default:
 		return &models.ChatResponse{
 			Success:      false,
-			Message:      "Maaf, saya tidak mengerti perintah tersebut.",
+			Message:      "Maaf, saya tidak mengerti perintah tersebut. Kirim /help untuk melihat yang bisa saya lakukan.",
 			ParsedIntent: intent,
 		}, nil
 	}

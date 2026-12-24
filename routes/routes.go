@@ -10,12 +10,13 @@ import (
 )
 
 type RouterConfig struct {
-	RootController      *controllers.RootController
-	AuthController      *controllers.AuthController
-	WalletController    *controllers.WalletController
-	CategoryController  *controllers.CategoryController
-	ChatController      *controllers.ChatController
-	AnalyticsController *controllers.AnalyticsController
+	RootController        *controllers.RootController
+	AuthController        *controllers.AuthController
+	WalletController      *controllers.WalletController
+	CategoryController    *controllers.CategoryController
+	ChatController        *controllers.ChatController
+	AnalyticsController   *controllers.AnalyticsController
+	TransactionController *controllers.TransactionController
 }
 
 func SetupRoutes(r *gin.Engine, cfg RouterConfig) {
@@ -60,5 +61,9 @@ func SetupRoutes(r *gin.Engine, cfg RouterConfig) {
 
 		// Analytics route
 		api.GET("/summary", cfg.AnalyticsController.GetSummary)
+
+		// Transaction history routes
+		api.GET("/transactions", cfg.TransactionController.ListTransactions)
+		api.DELETE("/transactions/:id", cfg.TransactionController.DeleteTransaction)
 	}
 }
