@@ -7,15 +7,17 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
 
 type GoogleUserInfo struct {
-	ID    string `json:"sub"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
+	ID            string `json:"sub"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	Name          string `json:"name"`
 }
 
 type OAuthService interface {
@@ -54,7 +56,8 @@ func (s *oAuthService) GetAuthURL(state string) string {
 }
 
 func (s *oAuthService) ExchangeCode(code string) (*GoogleUserInfo, error) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	token, err := s.config.Exchange(ctx, code)
 	if err != nil {
 		return nil, fmt.Errorf("failed to exchange code: %w", err)
@@ -68,8 +71,9 @@ func (s *oAuthService) ExchangeCode(code string) (*GoogleUserInfo, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("google api returned status %d: %s", resp.StatusCode, string(body))
+		// Drain bounded; provider body stays out of errors/logs.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("google api returned status %d", resp.StatusCode)
 	}
 
 	var userInfo GoogleUserInfo

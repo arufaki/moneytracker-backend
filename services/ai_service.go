@@ -223,13 +223,18 @@ type aiService struct {
 func NewAIService(logRepo repositories.AILogRepository) AIService {
 	apiKey := os.Getenv("GEMINI_API_KEY")
 	if apiKey == "" {
-		panic("GEMINI_API_KEY is not set in environment variables")
+		// Do not panic: a missing AI key must not take down auth and
+		// the rest of the API. Chat fails with a generic 500 instead.
+		log.Print("[WARN] GEMINI_API_KEY is not set; chat AI disabled")
+		return &aiService{logRepo: logRepo}
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{APIKey: apiKey})
 	if err != nil {
-		panic(fmt.Sprintf("failed to create Gemini client: %v", err))
+		log.Printf("[WARN] failed to create Gemini client, chat AI disabled: %v", err)
+		return &aiService{logRepo: logRepo}
 	}
 
 	return &aiService{
@@ -239,6 +244,9 @@ func NewAIService(logRepo repositories.AILogRepository) AIService {
 }
 
 func (s *aiService) ParseIntentPrompt(userMessage string, userID uint, walletNames, categoryNames []string) (*models.ParsedIntent, error) {
+	if s.client == nil {
+		return nil, fmt.Errorf("AI service is not configured")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -269,7 +277,7 @@ func (s *aiService) ParseIntentPrompt(userMessage string, userID uint, walletNam
 
 	var parsed models.ParsedIntent
 	if err := json.Unmarshal([]byte(cleanedText), &parsed); err != nil {
-		return nil, fmt.Errorf("failed to parse AI response as JSON: %w. Raw response: %s", err, cleanedText)
+		return nil, fmt.Errorf("failed to parse AI response as JSON: %w", err)
 	}
 
 	logEntry := &models.AILog{

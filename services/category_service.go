@@ -13,6 +13,16 @@ type CategoryService interface {
 	DeleteCategory(id uint, userID uint) error
 }
 
+// User-facing category errors; controllers map anything else to a
+// generic 500 so DB errors do not leak.
+var (
+	ErrCategoryNameEmpty    = errors.New("category name cannot be empty")
+	ErrCategoryTypeInvalid  = errors.New("type must be 'income' or 'expense'")
+	ErrCategoryAlreadyExist = errors.New("category already exists")
+	ErrCategoryNotFound     = errors.New("category not found")
+	ErrCategoryGlobal       = errors.New("cannot delete global default category")
+)
+
 type categoryService struct {
 	repo repositories.CategoryRepository
 }
@@ -30,16 +40,17 @@ func (s *categoryService) GetCategoryByID(id uint, userID uint) (*models.Categor
 }
 
 func (s *categoryService) CreateCategory(userID uint, name string, categoryType string) (*models.Category, error) {
+	name = sanitizeDisplayName(name)
 	if name == "" {
-		return nil, errors.New("category name cannot be empty")
+		return nil, ErrCategoryNameEmpty
 	}
 	if categoryType != "income" && categoryType != "expense" {
-		return nil, errors.New("type must be 'income' or 'expense'")
+		return nil, ErrCategoryTypeInvalid
 	}
 
 	existing, _ := s.repo.FindByName(name, userID)
 	if existing != nil {
-		return nil, errors.New("category already exists")
+		return nil, ErrCategoryAlreadyExist
 	}
 
 	uid := userID
@@ -58,10 +69,10 @@ func (s *categoryService) CreateCategory(userID uint, name string, categoryType 
 func (s *categoryService) DeleteCategory(id uint, userID uint) error {
 	cat, err := s.repo.FindByID(id, userID)
 	if err != nil {
-		return errors.New("category not found")
+		return ErrCategoryNotFound
 	}
 	if cat.UserID == nil {
-		return errors.New("cannot delete global default category")
+		return ErrCategoryGlobal
 	}
 	return s.repo.Delete(id, userID)
 }

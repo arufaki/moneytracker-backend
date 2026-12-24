@@ -37,6 +37,12 @@ func main() {
 	// Initialize database connection
 	config.ConnectDatabase()
 
+	// Kolom avatar_url wajib ada sebelum request pertama, termasuk saat
+	// AutoMigrate dilewati di Vercel; satu ALTER idempoten (lihat config).
+	if err := config.EnsureAvatarColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
+
 	// Run migrations and seed default data
 	// (skipped on Vercel cold starts, see config.ShouldRunMigration)
 	if config.ShouldRunMigration() {
@@ -66,6 +72,7 @@ func main() {
 
 	transactionSvc := services.NewTransactionService(aiSvc, walletRepo, categoryRepo, config.DB)
 	analyticsSvc := services.NewAnalyticsService(config.DB)
+	profileSvc := services.NewProfileService(userRepo, services.NewR2Store(services.R2ConfigFromEnv()))
 
 	// Controllers
 	rootCtrl := controllers.NewRootController()
@@ -75,11 +82,15 @@ func main() {
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
 	transactionCtrl := controllers.NewTransactionController(transactionSvc)
+	profileCtrl := controllers.NewProfileController(profileSvc)
 
 	// Setup Gin router
 	r := gin.Default()
+	// See api/index.go: never trust caller-supplied X-Forwarded-For.
+	_ = r.SetTrustedProxies(nil)
+	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS())
-	r.Use(middleware.MaxBodySize(1024 * 1024)) // Global 1MB body limit
+	r.Use(middleware.MaxBodySize(3 * 1024 * 1024)) // Global 3MB body limit (avatar maks 2MB + overhead multipart)
 
 	// Swagger UI route
 	r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
@@ -107,6 +118,7 @@ func main() {
 		ChatController:        chatCtrl,
 		AnalyticsController:   analyticsCtrl,
 		TransactionController: transactionCtrl,
+		ProfileController:     profileCtrl,
 	})
 
 	// Start server

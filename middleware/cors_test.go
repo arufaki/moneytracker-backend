@@ -54,8 +54,8 @@ func TestCORS(t *testing.T) {
 		if w.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 for preflight, got %d", w.Code)
 		}
-		if got := w.Header().Get("Access-Control-Allow-Methods"); got == "" {
-			t.Fatal("expected Allow-Methods header for preflight, got none")
+		if got := w.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "PATCH") {
+			t.Fatalf("expected Allow-Methods to include PATCH for profile update, got %q", got)
 		}
 	})
 

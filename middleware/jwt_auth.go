@@ -1,9 +1,12 @@
 package middleware
 
 import (
+	"log"
+	"math"
 	"net/http"
-	"os"
 	"strings"
+
+	"money-tracker-ai/config"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -25,18 +28,28 @@ func JWTAuth() gin.HandlerFunc {
 			return
 		}
 
-		tokenStr := parts[1]
-		jwtSecret := os.Getenv("JWT_SECRET")
-		if jwtSecret == "" {
-			jwtSecret = "defaultsecret"
+		// Fail closed: config.JWTSecret never returns a known
+		// fallback. Without a dedicated JWT_SECRET it derives the
+		// key from DATABASE_URL (see config/jwt_secret.go).
+		jwtSecret, secretErr := config.JWTSecret()
+		if secretErr != nil {
+			log.Print("[SECURITY] no JWT signing key configured; rejecting authenticated request")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+			c.Abort()
+			return
 		}
 
-		token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
+		token, err := jwt.Parse(parts[1], func(token *jwt.Token) (interface{}, error) {
 			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 				return nil, jwt.ErrSignatureInvalid
 			}
-			return []byte(jwtSecret), nil
-		})
+			return jwtSecret, nil
+		},
+			// Only the algorithm issueJWT signs with, and expiry is
+			// mandatory: a token without exp must not live forever.
+			jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+			jwt.WithExpirationRequired(),
+		)
 
 		if err != nil || !token.Valid {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
@@ -52,7 +65,7 @@ func JWTAuth() gin.HandlerFunc {
 		}
 
 		userIDFloat, ok := claims["user_id"].(float64)
-		if !ok {
+		if !ok || userIDFloat < 1 || userIDFloat != math.Trunc(userIDFloat) || userIDFloat > math.MaxUint32 {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user_id in token claims"})
 			c.Abort()
 			return

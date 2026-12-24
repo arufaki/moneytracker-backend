@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/wneessen/go-mail"
 )
@@ -33,6 +34,14 @@ func (s *emailService) SendVerificationEmail(to, name, token string) error {
 	verifyLink := fmt.Sprintf("%s/verify?token=%s", frontendURL, token)
 
 	if smtpHost == "" {
+		if os.Getenv("VERCEL") != "" {
+			// Production without SMTP: fail loudly instead of logging a
+			// live verification token and pretending the email was sent.
+			log.Print("[ERROR] SMTP_HOST is not set; cannot send verification email")
+			return fmt.Errorf("email service is not configured")
+		}
+		// Local development only: the link (with token) goes to the
+		// developer's own console so registration can be tested.
 		log.Printf("[EMAIL MOCK] Verification email for %s (%s): %s", name, to, verifyLink)
 		return nil
 	}
@@ -59,6 +68,7 @@ func (s *emailService) SendVerificationEmail(to, name, token string) error {
 	m.SetBodyString(mail.TypeTextPlain, fmt.Sprintf("Halo %s,\n\nSilakan klik link berikut untuk verifikasi akun Anda:\n%s\n\nTerima kasih!", name, verifyLink))
 
 	opts := []mail.Option{
+		mail.WithTimeout(10 * time.Second),
 		mail.WithPort(smtpPort),
 		mail.WithSMTPAuth(mail.SMTPAuthPlain),
 		mail.WithUsername(smtpUser),

@@ -1,10 +1,17 @@
 package controllers
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"money-tracker-ai/middleware"
 	"money-tracker-ai/services"
@@ -24,15 +31,18 @@ func NewAuthController(authSvc services.AuthService, oauthSvc services.OAuthServ
 	}
 }
 
+// Length bounds mirror the DB columns (email varchar(191), name
+// varchar(100)); password max 72 is bcrypt's input limit, beyond which
+// hashing errors out instead of storing a usable credential.
 type RegisterInput struct {
-	Email    string `json:"email" binding:"required,email"`
-	Name     string `json:"name" binding:"required"`
-	Password string `json:"password" binding:"required,min=6"`
+	Email    string `json:"email" binding:"required,email,max=191"`
+	Name     string `json:"name" binding:"required,max=100"`
+	Password string `json:"password" binding:"required,min=6,max=72"`
 }
 
 type LoginInput struct {
-	Email    string `json:"email" binding:"required,email"`
-	Password string `json:"password" binding:"required"`
+	Email    string `json:"email" binding:"required,email,max=191"`
+	Password string `json:"password" binding:"required,max=128"`
 }
 
 type RefreshInput struct {
@@ -97,15 +107,38 @@ func requireCookieCSRF(c *gin.Context) bool {
 	return true
 }
 
+// respondAuthError returns known user-facing errors with their status
+// and hides everything else behind a generic 500 (detail to server log
+// only), so DB/provider errors never leak to clients.
+func respondAuthError(c *gin.Context, op string, err error) {
+	switch {
+	case errors.Is(err, services.ErrEmailAlreadyRegistered),
+		errors.Is(err, services.ErrInvalidVerificationToken),
+		errors.Is(err, services.ErrVerificationTokenExpired),
+		errors.Is(err, services.ErrGoogleEmailNotVerified),
+		errors.Is(err, services.ErrNameEmpty):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, services.ErrInvalidCredentials),
+		errors.Is(err, services.ErrEmailNotVerified),
+		errors.Is(err, services.ErrUseGoogleLogin),
+		errors.Is(err, services.ErrInvalidRefreshToken),
+		errors.Is(err, services.ErrRefreshTokenExpired):
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+	default:
+		log.Printf("[ERROR] %s: %v", op, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+	}
+}
+
 func (ctrl *AuthController) Register(c *gin.Context) {
 	var input RegisterInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body or missing required fields"})
 		return
 	}
 
 	if err := ctrl.authSvc.Register(input.Email, input.Name, input.Password); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondAuthError(c, "Register", err)
 		return
 	}
 
@@ -120,7 +153,7 @@ func (ctrl *AuthController) VerifyEmail(c *gin.Context) {
 	}
 
 	if err := ctrl.authSvc.VerifyEmail(token); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondAuthError(c, "VerifyEmail", err)
 		return
 	}
 
@@ -130,13 +163,13 @@ func (ctrl *AuthController) VerifyEmail(c *gin.Context) {
 func (ctrl *AuthController) Login(c *gin.Context) {
 	var input LoginInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body or missing required fields"})
 		return
 	}
 
 	access, refresh, err := ctrl.authSvc.Login(input.Email, input.Password)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		respondAuthError(c, "Login", err)
 		return
 	}
 
@@ -146,9 +179,24 @@ func (ctrl *AuthController) Login(c *gin.Context) {
 	})
 }
 
+const oauthStateCookieName = "oauth_state"
+
+// GoogleRedirect starts OAuth with a random state bound to this browser
+// via an HttpOnly cookie. The callback must echo the same state, which
+// blocks login CSRF (an attacker completing OAuth as themselves in the
+// victim's browser). The redirect target is Google's fixed endpoint
+// from the OAuth config; no request parameter influences it.
 func (ctrl *AuthController) GoogleRedirect(c *gin.Context) {
-	url := ctrl.oauthSvc.GetAuthURL("state-token")
-	c.Redirect(http.StatusTemporaryRedirect, url)
+	stateBytes := make([]byte, 32)
+	if _, err := rand.Read(stateBytes); err != nil {
+		log.Printf("[ERROR] GoogleRedirect state: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	state := hex.EncodeToString(stateBytes)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oauthStateCookieName, state, 600, "/auth/", "", true, true)
+	c.Redirect(http.StatusTemporaryRedirect, ctrl.oauthSvc.GetAuthURL(state))
 }
 
 func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
@@ -158,19 +206,33 @@ func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
 		return
 	}
 
-	access, refresh, err := ctrl.authSvc.GoogleLogin(code)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	// State is single-use: clear the cookie whatever happens next.
+	cookieState, _ := c.Cookie(oauthStateCookieName)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oauthStateCookieName, "", -1, "/auth/", "", true, true)
+	queryState := c.Query("state")
+	if cookieState == "" || subtle.ConstantTimeCompare([]byte(cookieState), []byte(queryState)) != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid oauth state"})
 		return
 	}
 
-	frontendURL := os.Getenv("FRONTEND_URL")
-	if frontendURL == "" {
-		frontendURL = "http://localhost:3000"
+	access, refresh, err := ctrl.authSvc.GoogleLogin(code)
+	if err != nil {
+		respondAuthError(c, "GoogleCallback", err)
+		return
 	}
 
+	// Fixed internal destination only: FRONTEND_URL from server config,
+	// never a request parameter (no open redirect). A malformed or
+	// non-http(s) value falls back to the local dev frontend.
+	frontendURL := os.Getenv("FRONTEND_URL")
+	if u, err := url.Parse(frontendURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		frontendURL = "http://localhost:3000"
+	}
+	frontendURL = strings.TrimRight(frontendURL, "/")
+
 	setRefreshCookie(c, refresh)
-	redirectTarget := fmt.Sprintf("%s/auth-callback?access_token=%s", frontendURL, access)
+	redirectTarget := fmt.Sprintf("%s/auth-callback?access_token=%s", frontendURL, url.QueryEscape(access))
 	c.Redirect(http.StatusTemporaryRedirect, redirectTarget)
 }
 
@@ -187,7 +249,7 @@ func (ctrl *AuthController) Refresh(c *gin.Context) {
 
 	access, refresh, err := ctrl.authSvc.RefreshToken(token)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		respondAuthError(c, "Refresh", err)
 		return
 	}
 
@@ -206,7 +268,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 	// No token at all: nothing to revoke, still clear the cookie.
 	if token != "" {
 		if err := ctrl.authSvc.Logout(token); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			respondAuthError(c, "Logout", err)
 			return
 		}
 	}

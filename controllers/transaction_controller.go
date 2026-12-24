@@ -41,7 +41,7 @@ func (ctrl *TransactionController) ListTransactions(c *gin.Context) {
 	offset := 0
 	if raw := c.Query("offset"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 0 {
+		if err != nil || parsed < 0 || parsed > 100000 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Parameter offset harus berupa angka nol atau positif."})
 			return
 		}

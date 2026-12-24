@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"money-tracker-ai/config"
 	"money-tracker-ai/models"
 	"money-tracker-ai/repositories"
 
@@ -26,6 +28,22 @@ type AuthService interface {
 	RefreshToken(refreshToken string) (newAccessToken, newRefreshToken string, err error)
 	Logout(refreshToken string) error
 }
+
+// User-facing auth errors. Controllers return these messages as-is and
+// map every other error to a generic 500, so internal details (DB,
+// OAuth provider responses) never reach the client.
+var (
+	ErrEmailAlreadyRegistered   = errors.New("email is already registered")
+	ErrInvalidCredentials       = errors.New("invalid email or password")
+	ErrEmailNotVerified         = errors.New("account email is not verified")
+	ErrUseGoogleLogin           = errors.New("please login with Google OAuth")
+	ErrInvalidVerificationToken = errors.New("invalid or expired verification token")
+	ErrVerificationTokenExpired = errors.New("verification token expired")
+	ErrInvalidRefreshToken      = errors.New("invalid refresh token")
+	ErrRefreshTokenExpired      = errors.New("refresh token expired")
+	ErrGoogleEmailNotVerified   = errors.New("google account email is not verified")
+	ErrNameEmpty                = errors.New("name cannot be empty")
+)
 
 type authService struct {
 	userRepo       repositories.UserRepository
@@ -52,9 +70,16 @@ func NewAuthService(
 }
 
 func (s *authService) Register(email, name, password string) error {
+	// Normalize so A@x.com and a@x.com cannot become two accounts
+	// (the DB unique index is case-sensitive; lookups are not).
+	email = strings.ToLower(strings.TrimSpace(email))
+	name = sanitizeDisplayName(name)
+	if name == "" {
+		return ErrNameEmpty
+	}
 	existing, err := s.userRepo.FindByEmail(email)
 	if err == nil && existing != nil {
-		return errors.New("email is already registered")
+		return ErrEmailAlreadyRegistered
 	}
 
 	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(password), 12)
@@ -79,9 +104,11 @@ func (s *authService) Register(email, name, password string) error {
 	}
 	verifToken := hex.EncodeToString(tokenBytes)
 
+	// Only the hash is stored, like refresh tokens: a DB leak must not
+	// hand out usable verification links. The raw token goes by email.
 	ev := &models.EmailVerification{
 		UserID:    user.ID,
-		Token:     verifToken,
+		Token:     hashToken(verifToken),
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	if err := s.emailVerifRepo.Create(ev); err != nil {
@@ -92,17 +119,17 @@ func (s *authService) Register(email, name, password string) error {
 }
 
 func (s *authService) VerifyEmail(token string) error {
-	ev, err := s.emailVerifRepo.FindByToken(token)
+	ev, err := s.emailVerifRepo.FindByToken(hashToken(token))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("invalid or expired verification token")
+			return ErrInvalidVerificationToken
 		}
 		return err
 	}
 
 	if time.Now().After(ev.ExpiresAt) {
 		s.emailVerifRepo.DeleteByUserID(ev.UserID)
-		return errors.New("verification token expired")
+		return ErrVerificationTokenExpired
 	}
 
 	user, err := s.userRepo.FindByID(ev.UserID)
@@ -120,24 +147,27 @@ func (s *authService) VerifyEmail(token string) error {
 }
 
 func (s *authService) Login(email, password string) (string, string, error) {
-	user, err := s.userRepo.FindByEmail(email)
+	user, err := s.userRepo.FindByEmail(strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", "", errors.New("invalid email or password")
+			// Burn one bcrypt comparison so "email not registered"
+			// takes as long as "wrong password" (timing enumeration).
+			_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
+			return "", "", ErrInvalidCredentials
 		}
 		return "", "", err
 	}
 
 	if !user.IsVerified {
-		return "", "", errors.New("account email is not verified")
+		return "", "", ErrEmailNotVerified
 	}
 
 	if user.PasswordHash == nil || *user.PasswordHash == "" {
-		return "", "", errors.New("please login with Google OAuth")
+		return "", "", ErrUseGoogleLogin
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)); err != nil {
-		return "", "", errors.New("invalid email or password")
+		return "", "", ErrInvalidCredentials
 	}
 
 	return s.issueTokens(user.ID)
@@ -147,6 +177,14 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 	userInfo, err := s.oauthSvc.ExchangeCode(code)
 	if err != nil {
 		return "", "", fmt.Errorf("oauth exchange failed: %w", err)
+	}
+	// Linking by email is only safe when Google asserts the address is
+	// verified; otherwise an unverified Google account carrying someone
+	// else's email could take over their password account.
+	userInfo.Email = strings.ToLower(strings.TrimSpace(userInfo.Email))
+	userInfo.Name = sanitizeDisplayName(userInfo.Name)
+	if userInfo.ID == "" || userInfo.Email == "" || !userInfo.EmailVerified {
+		return "", "", ErrGoogleEmailNotVerified
 	}
 
 	var user *models.User
@@ -179,6 +217,10 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 	return s.issueTokens(user.ID)
 }
 
+// dummyPasswordHash is a cost-12 bcrypt hash of a throwaway password,
+// used only to equalize login timing for unknown emails.
+const dummyPasswordHash = "$2a$12$noDshynJJcy3R25Gz3Kipejik5dr43roLu2RbVrkxHdQc4eoR6xey"
+
 // refreshGracePeriod: token lama tetap berlaku sekian lama setelah
 // rotasi, supaya retry setelah respons hilang (timeout) atau refresh
 // dari tab lain tidak langsung logout.
@@ -189,14 +231,14 @@ func (s *authService) RefreshToken(rawRefreshToken string) (string, string, erro
 	rt, err := s.refreshRepo.FindByToken(hashed)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", "", errors.New("invalid refresh token")
+			return "", "", ErrInvalidRefreshToken
 		}
 		return "", "", err
 	}
 
 	if time.Now().After(rt.ExpiresAt) {
 		_ = s.refreshRepo.DeleteByToken(hashed)
-		return "", "", errors.New("refresh token expired")
+		return "", "", ErrRefreshTokenExpired
 	}
 
 	// Rotasi dengan grace period singkat: token lama tetap berlaku
@@ -245,9 +287,10 @@ func (s *authService) issueTokens(userID uint) (string, string, error) {
 }
 
 func (s *authService) issueJWT(userID uint) (string, error) {
-	jwtSecret := os.Getenv("JWT_SECRET")
-	if jwtSecret == "" {
-		jwtSecret = "defaultsecret"
+	jwtSecret, err := config.JWTSecret()
+	if err != nil {
+		// Fail closed, matching JWTAuth: never sign with a known secret.
+		return "", err
 	}
 
 	expiryMinutes := 15
@@ -264,7 +307,7 @@ func (s *authService) issueJWT(userID uint) (string, error) {
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(jwtSecret))
+	return token.SignedString(jwtSecret)
 }
 
 func generateRefreshTokenPair() (string, string) {

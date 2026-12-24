@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"errors"
 	"log"
 	"money-tracker-ai/models"
 	"money-tracker-ai/services"
@@ -41,7 +42,7 @@ func (ctrl *ChatController) Chat(c *gin.Context) {
 
 	resp, err := ctrl.service.ProcessChatMessage(userID, req.Message)
 	if err != nil {
-		if err.Error() == "insufficient balance" {
+		if errors.Is(err, services.ErrInsufficientBalance) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"success": false,
 				"error":   err.Error(),

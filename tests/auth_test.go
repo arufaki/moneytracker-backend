@@ -172,9 +172,11 @@ func TestAuth_Flow(t *testing.T) {
 		CleanDatabase()
 		user := &models.User{Email: "exp@example.com", Name: "Exp User", IsVerified: false}
 		config.DB.Create(user)
+		// Verification tokens are stored hashed, like refresh tokens.
+		evSum := sha256.Sum256([]byte("expired-token"))
 		ev := &models.EmailVerification{
 			UserID:    user.ID,
-			Token:     "expired-token",
+			Token:     hex.EncodeToString(evSum[:]),
 			ExpiresAt: time.Now().Add(-1 * time.Hour),
 		}
 		config.DB.Create(ev)
@@ -223,9 +225,10 @@ func TestAuth_Flow(t *testing.T) {
 
 		// 1. Google OAuth user baru
 		mockOAuth.On("ExchangeCode", "code-new").Return(&services.GoogleUserInfo{
-			ID:    "google-id-1",
-			Email: "gnew@example.com",
-			Name:  "Google New",
+			ID:            "google-id-1",
+			Email:         "gnew@example.com",
+			EmailVerified: true,
+			Name:          "Google New",
 		}, nil).Once()
 
 		acc1, ref1, err := authSvcWithMock.GoogleLogin("code-new")
@@ -247,9 +250,10 @@ func TestAuth_Flow(t *testing.T) {
 		config.DB.Create(manualUser)
 
 		mockOAuth.On("ExchangeCode", "code-link").Return(&services.GoogleUserInfo{
-			ID:    "google-id-2",
-			Email: "glink@example.com",
-			Name:  "Manual Link",
+			ID:            "google-id-2",
+			Email:         "glink@example.com",
+			EmailVerified: true,
+			Name:          "Manual Link",
 		}, nil).Once()
 
 		acc2, ref2, err := authSvcWithMock.GoogleLogin("code-link")
@@ -264,9 +268,10 @@ func TestAuth_Flow(t *testing.T) {
 
 		// 3. Google OAuth user sudah ada (login langsung by GoogleID)
 		mockOAuth.On("ExchangeCode", "code-existing").Return(&services.GoogleUserInfo{
-			ID:    "google-id-1",
-			Email: "gnew@example.com",
-			Name:  "Google New",
+			ID:            "google-id-1",
+			Email:         "gnew@example.com",
+			EmailVerified: true,
+			Name:          "Google New",
 		}, nil).Once()
 
 		acc3, ref3, err := authSvcWithMock.GoogleLogin("code-existing")

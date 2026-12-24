@@ -28,6 +28,11 @@ var DefaultTestUser *models.User
 
 func SetupTestDB() {
 	_ = godotenv.Load("../.env")
+	// JWTAuth/issueJWT fail closed without JWT_SECRET; give tests a
+	// deterministic one when the local .env does not provide it.
+	if os.Getenv("JWT_SECRET") == "" {
+		_ = os.Setenv("JWT_SECRET", "test-only-jwt-secret")
+	}
 	config.ConnectDatabase()
 	_ = config.DB.Migrator().DropTable(
 		&models.AILog{},
@@ -76,6 +81,8 @@ func SetupTestRouter() {
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
 	transactionCtrl := controllers.NewTransactionController(transactionSvc)
+	profileSvc := services.NewProfileService(userRepo, services.NewR2Store(services.R2ConfigFromEnv()))
+	profileCtrl := controllers.NewProfileController(profileSvc)
 
 	testRouter = gin.Default()
 
@@ -99,6 +106,7 @@ func SetupTestRouter() {
 		ChatController:        chatCtrl,
 		AnalyticsController:   analyticsCtrl,
 		TransactionController: transactionCtrl,
+		ProfileController:     profileCtrl,
 	})
 }
 
@@ -125,7 +133,7 @@ func CleanDatabase() {
 func GenerateTestToken(userID uint) string {
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
-		secret = "defaultsecret"
+		secret = "test-only-jwt-secret"
 	}
 	claims := jwt.MapClaims{
 		"user_id": userID,

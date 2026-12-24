@@ -55,6 +55,7 @@ func (f *fakeRefreshRepo) DeleteByUserID(userID uint) error {
 var _ repositories.RefreshTokenRepository = (*fakeRefreshRepo)(nil)
 
 func TestRefreshTokenGracePeriod(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret")
 	repo := newFakeRefreshRepo()
 	svc := &authService{refreshRepo: repo}
 

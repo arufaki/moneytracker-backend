@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log"
 	"net/http"
 	"sync"
 
@@ -25,10 +26,21 @@ var (
 func initApp() {
 	gin.SetMode(gin.ReleaseMode)
 	app = gin.New()
+	// Do not trust X-Forwarded-For from callers (Gin default trusts all
+	// proxies, which is spoofable). Rate limiting reads the Vercel
+	// edge-set headers instead; see middleware.clientIP.
+	_ = app.SetTrustedProxies(nil)
 	app.Use(gin.Recovery())
+	app.Use(middleware.SecurityHeaders())
 	app.Use(middleware.CORS())
+	app.Use(middleware.MaxBodySize(3 * 1024 * 1024)) // sama dengan main.go: avatar maks 2MB + overhead multipart
 
 	config.ConnectDatabase()
+	// Kolom avatar_url wajib ada sebelum request pertama, termasuk saat
+	// AutoMigrate dilewati di Vercel; satu ALTER idempoten (lihat config).
+	if err := config.EnsureAvatarColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
 	if config.ShouldRunMigration() {
 		config.MigrateAndSeed(config.DB)
 	}
@@ -51,6 +63,7 @@ func initApp() {
 
 	transactionSvc := services.NewTransactionService(aiSvc, walletRepo, categoryRepo, config.DB)
 	analyticsSvc := services.NewAnalyticsService(config.DB)
+	profileSvc := services.NewProfileService(userRepo, services.NewR2Store(services.R2ConfigFromEnv()))
 
 	rootCtrl := controllers.NewRootController()
 	authCtrl := controllers.NewAuthController(authSvc, oauthSvc)
@@ -59,6 +72,7 @@ func initApp() {
 	chatCtrl := controllers.NewChatController(transactionSvc)
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
 	transactionCtrl := controllers.NewTransactionController(transactionSvc)
+	profileCtrl := controllers.NewProfileController(profileSvc)
 
 	// Swagger UI route
 	app.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
@@ -89,6 +103,7 @@ func initApp() {
 		ChatController:        chatCtrl,
 		AnalyticsController:   analyticsCtrl,
 		TransactionController: transactionCtrl,
+		ProfileController:     profileCtrl,
 	})
 }
 

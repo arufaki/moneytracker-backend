@@ -15,6 +15,17 @@ type WalletService interface {
 	UpdateWalletBalance(id uint, userID uint, amount float64, transactionType string) error
 }
 
+// User-facing wallet errors; controllers map anything else to a
+// generic 500 so DB errors do not leak.
+var (
+	ErrWalletNameEmpty       = errors.New("wallet name cannot be empty")
+	ErrWalletBalanceNegative = errors.New("initial balance cannot be negative")
+	ErrWalletAlreadyExists   = errors.New("wallet already exists")
+	ErrWalletNotFound        = errors.New("wallet not found")
+	ErrInsufficientBalance   = errors.New("insufficient balance")
+	ErrWalletBalanceTooLarge = errors.New("initial balance too large")
+)
+
 type walletService struct {
 	repo repositories.WalletRepository
 	mu   *sync.Mutex
@@ -33,16 +44,20 @@ func (s *walletService) GetWalletByID(id uint, userID uint) (*models.Wallet, err
 }
 
 func (s *walletService) CreateWallet(userID uint, name string, initialBalance float64) (*models.Wallet, error) {
+	name = sanitizeDisplayName(name)
 	if name == "" {
-		return nil, errors.New("wallet name cannot be empty")
+		return nil, ErrWalletNameEmpty
 	}
 	if initialBalance < 0 {
-		return nil, errors.New("initial balance cannot be negative")
+		return nil, ErrWalletBalanceNegative
+	}
+	if !validMoneyAmount(initialBalance, true) {
+		return nil, ErrWalletBalanceTooLarge
 	}
 
 	existing, _ := s.repo.FindByName(name, userID)
 	if existing != nil {
-		return nil, errors.New("wallet already exists")
+		return nil, ErrWalletAlreadyExists
 	}
 
 	wallet := &models.Wallet{
@@ -58,12 +73,15 @@ func (s *walletService) CreateWallet(userID uint, name string, initialBalance fl
 }
 
 func (s *walletService) UpdateWalletBalance(id uint, userID uint, amount float64, transactionType string) error {
+	if !validMoneyAmount(amount, false) {
+		return ErrWalletBalanceTooLarge
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	wallet, err := s.repo.FindByID(id, userID)
 	if err != nil {
-		return errors.New("wallet not found")
+		return ErrWalletNotFound
 	}
 
 	switch transactionType {
@@ -71,7 +89,7 @@ func (s *walletService) UpdateWalletBalance(id uint, userID uint, amount float64
 		wallet.Balance += amount
 	case "expense":
 		if wallet.Balance < amount {
-			return errors.New("insufficient balance")
+			return ErrInsufficientBalance
 		}
 		wallet.Balance -= amount
 	default:

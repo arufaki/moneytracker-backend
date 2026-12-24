@@ -1,9 +1,11 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	"money-tracker-ai/models"
 
@@ -20,14 +22,14 @@ func ConnectDatabase() {
 	databaseURL := os.Getenv("DATABASE_URL")
 
 	if databaseURL != "" {
-		dsn = databaseURL 
+		dsn = databaseURL
 	} else {
 		sslmode := os.Getenv("DB_SSLMODE")
 		if sslmode == "" {
 			sslmode = "disable"
 		}
 
-			dsn = fmt.Sprintf(
+		dsn = fmt.Sprintf(
 			"host=%s user=%s password=%s dbname=%s port=%s sslmode=%s TimeZone=Asia/Jakarta",
 			os.Getenv("DB_HOST"),
 			os.Getenv("DB_USER"),
@@ -38,7 +40,6 @@ func ConnectDatabase() {
 		)
 	}
 
-
 	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	if err != nil {
 		log.Fatal("Failed to connect to database!", err)
@@ -46,8 +47,17 @@ func ConnectDatabase() {
 
 	sqlDB, err := database.DB()
 	if err == nil {
-		sqlDB.SetMaxOpenConns(25)
-		sqlDB.SetMaxIdleConns(5)
+		// On Vercel many warm instances share one Neon database, so a
+		// large per-instance pool multiplies into connection exhaustion.
+		if os.Getenv("VERCEL") != "" {
+			sqlDB.SetMaxOpenConns(5)
+			sqlDB.SetMaxIdleConns(2)
+		} else {
+			sqlDB.SetMaxOpenConns(25)
+			sqlDB.SetMaxIdleConns(5)
+		}
+		sqlDB.SetConnMaxLifetime(5 * time.Minute)
+		sqlDB.SetConnMaxIdleTime(time.Minute)
 	}
 
 	fmt.Println("Database connection successfully opened")
@@ -72,6 +82,38 @@ func ShouldRunMigration() bool {
 	}
 	// Vercel sets VERCEL=1 automatically.
 	return os.Getenv("VERCEL") == ""
+}
+
+// avatarColumnDDL adalah satu-satunya DDL yang dijalankan di setiap
+// startup, termasuk cold start Vercel. models.User punya kolom
+// avatar_url dan GORM memilihnya di query auth (login/refresh/profile),
+// jadi tanpa kolom ini login langsung rusak setelah deploy. AutoMigrate
+// penuh tidak aman di cold start (lihat ShouldRunMigration), sedangkan
+// satu ALTER ... IF NOT EXISTS adalah satu round-trip: no-op cepat bila
+// kolom sudah ada, dan menambah kolom (text NOT NULL DEFAULT ”) bila
+// belum. Baris lama otomatis terisi ” oleh default.
+const avatarColumnDDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url text NOT NULL DEFAULT ''"
+
+// EnsureAvatarColumn menjalankan avatarColumnDDL dengan timeout supaya
+// cold start tidak menggantung tanpa batas. Pemanggil harus gagal keras
+// (log.Fatal) bila ini error: melayani request tanpa kolom avatar_url
+// hanya menghasilkan error login yang membingungkan di setiap request,
+// sedangkan gagal di startup membuat deploy yang rusak terlihat jelas
+// dan cold start berikutnya mencoba lagi.
+func EnsureAvatarColumn(db *gorm.DB) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return ensureAvatarColumn(func(query string) error {
+		return db.WithContext(ctx).Exec(query).Error
+	})
+}
+
+// ensureAvatarColumn dipisah dari GORM agar bisa dites tanpa database.
+func ensureAvatarColumn(exec func(query string) error) error {
+	if err := exec(avatarColumnDDL); err != nil {
+		return fmt.Errorf("ensure users.avatar_url column: %w", err)
+	}
+	return nil
 }
 
 // MigrateAndSeed menjalankan auto-migration dan seeding data default

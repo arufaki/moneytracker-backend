@@ -12,6 +12,9 @@ type UserRepository interface {
 	FindByGoogleID(googleID string) (*models.User, error)
 	Create(user *models.User) error
 	Update(user *models.User) error
+	// UpdateFields memperbarui kolom tertentu saja (map, sehingga nilai
+	// kosong seperti avatar_url="" tetap tertulis, tidak dilewati GORM).
+	UpdateFields(id uint, fields map[string]interface{}) error
 }
 
 type userRepository struct {
@@ -55,4 +58,15 @@ func (r *userRepository) Create(user *models.User) error {
 
 func (r *userRepository) Update(user *models.User) error {
 	return r.db.Save(user).Error
+}
+
+func (r *userRepository) UpdateFields(id uint, fields map[string]interface{}) error {
+	result := r.db.Model(&models.User{}).Where("id = ?", id).Updates(fields)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }

@@ -39,7 +39,7 @@ func (c *AnalyticsController) GetSummary(ctx *gin.Context) {
 
 	if yearStr != "" {
 		y, err := strconv.Atoi(yearStr)
-		if err == nil {
+		if err == nil && y >= 1970 && y <= 9999 {
 			year = y
 		} else {
 			ctx.JSON(http.StatusBadRequest, gin.H{"error": "Invalid year"})

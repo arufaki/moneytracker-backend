@@ -43,7 +43,10 @@ func NewTransactionService(
 }
 
 func (s *transactionService) getOrCreateWallet(userID uint, rawName string, initialBalance float64) (*models.Wallet, error) {
-	name := strings.TrimSpace(rawName)
+	if !validMoneyAmount(initialBalance, true) {
+		return nil, fmt.Errorf("invalid initial balance")
+	}
+	name := sanitizeDisplayName(rawName)
 	if name == "" {
 		name = "Cash"
 	} else {
@@ -92,6 +95,14 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		return nil, fmt.Errorf("failed to parse intent: %w", err)
 	}
 
+	if len(intent.Actions) > maxChatActions {
+		return &models.ChatResponse{
+			Success:      false,
+			Message:      "Terlalu banyak item dalam satu pesan. Kirim dalam beberapa pesan terpisah ya.",
+			ParsedIntent: intent,
+		}, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -99,10 +110,16 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 	case models.IntentManageWallet:
 		var lastUpdatedWallet *models.Wallet
 		var msgs []string
+		executed := false
 
 		for _, act := range intent.Actions {
 			switch act.Action {
 			case models.ActionCreateWallet, models.ActionSetBalance:
+				if !validMoneyAmount(act.Balance, true) {
+					msgs = append(msgs, "Nominal saldo tidak valid, jadi tidak saya ubah.")
+					continue
+				}
+				executed = true
 				wallet, err := s.getOrCreateWallet(userID, act.Wallet, act.Balance)
 				if err != nil {
 					return nil, err
@@ -119,7 +136,14 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 				lastUpdatedWallet = wallet
 
 			case models.ActionDeleteWallet:
-				name := strings.Title(strings.ToLower(strings.TrimSpace(act.Wallet)))
+				name := strings.Title(strings.ToLower(sanitizeDisplayName(act.Wallet)))
+				// Destructive: only when the user's own message explicitly
+				// asks to delete this named wallet (see chat_validation.go).
+				if !explicitDeleteWallet(userMessage, act.Wallet) && !explicitDeleteWallet(userMessage, name) {
+					msgs = append(msgs, "Untuk menghapus wallet, tulis eksplisit misalnya 'hapus wallet "+name+"'.")
+					continue
+				}
+				executed = true
 				wallet, err := s.walletRepo.FindByName(name, userID)
 				if err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -137,13 +161,28 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		}
 
 		return &models.ChatResponse{
-			Success:       true,
+			Success:       executed,
 			Message:       strings.Join(msgs, " "),
 			UpdatedWallet: lastUpdatedWallet,
 			ParsedIntent:  intent,
 		}, nil
 
 	case models.IntentRecordTransaction:
+		// Validate every AI action before executing any of them, so a
+		// bad amount/type cannot leave a half-applied message behind.
+		// Negative amounts are especially dangerous: an "expense" of
+		// -100000 would otherwise increase the balance.
+		for _, act := range intent.Actions {
+			if (act.Action != "" && act.Action != models.ActionAddTransaction) ||
+				!validMoneyAmount(act.Amount, false) ||
+				(act.Type != models.TransactionTypeIncome && act.Type != models.TransactionTypeExpense) {
+				return &models.ChatResponse{
+					Success:      false,
+					Message:      "Nominal atau jenis transaksinya tidak valid, jadi tidak saya catat. Coba tulis ulang dengan nominal yang jelas ya.",
+					ParsedIntent: intent,
+				}, nil
+			}
+		}
 		var savedTransactions []*models.Transaction
 		var lastWallet *models.Wallet
 		var msgs []string
@@ -154,7 +193,7 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 				return nil, err
 			}
 
-			catName := strings.TrimSpace(act.Category)
+			catName := sanitizeDisplayName(act.Category)
 			if catName == "" {
 				catName = "Lainnya"
 			}
@@ -177,30 +216,42 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 
 			var savedTx *models.Transaction
 			dbErr := s.db.Transaction(func(tx *gorm.DB) error {
-				var newBalance float64
-				switch string(act.Type) {
-				case "expense":
-					if wallet.Balance < act.Amount {
-						return errors.New("insufficient balance")
-					}
-					newBalance = wallet.Balance - act.Amount
-				case "income":
-					newBalance = wallet.Balance + act.Amount
+				// Atomic relative update with the balance guard in the
+				// WHERE clause: concurrent chats (other instances, the
+				// mutex above is per-process) cannot lose each other's
+				// updates or overdraw the wallet.
+				update := tx.Model(&models.Wallet{}).Where("id = ? AND user_id = ?", wallet.ID, userID)
+				switch act.Type {
+				case models.TransactionTypeExpense:
+					update = update.Where("balance >= ?", act.Amount).
+						Update("balance", gorm.Expr("balance - ?", act.Amount))
+				case models.TransactionTypeIncome:
+					update = update.Update("balance", gorm.Expr("balance + ?", act.Amount))
 				default:
 					return fmt.Errorf("invalid transaction type: %s", act.Type)
 				}
-
-				if err := tx.Model(&models.Wallet{}).Where("id = ? AND user_id = ?", wallet.ID, userID).Update("balance", newBalance).Error; err != nil {
-					return fmt.Errorf("failed to update wallet balance: %w", err)
+				if update.Error != nil {
+					return fmt.Errorf("failed to update wallet balance: %w", update.Error)
 				}
-				wallet.Balance = newBalance
+				if update.RowsAffected == 0 {
+					if act.Type == models.TransactionTypeExpense {
+						return ErrInsufficientBalance
+					}
+					return ErrWalletNotFound
+				}
+				// Re-read the authoritative balance for the reply.
+				var fresh models.Wallet
+				if err := tx.Select("balance").First(&fresh, wallet.ID).Error; err != nil {
+					return fmt.Errorf("failed to read wallet balance: %w", err)
+				}
+				wallet.Balance = fresh.Balance
 
 				savedTx = &models.Transaction{
 					WalletID:    wallet.ID,
 					CategoryID:  category.ID,
 					Amount:      act.Amount,
 					Type:        string(act.Type),
-					Description: act.Description,
+					Description: truncateRunes(sanitizeDisplayName(act.Description), 500),
 				}
 				if err := tx.Create(savedTx).Error; err != nil {
 					return fmt.Errorf("failed to save transaction: %w", err)
@@ -271,6 +322,13 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		}, nil
 
 	case models.IntentCancelTransaction:
+		if !explicitCancel(userMessage) {
+			return &models.ChatResponse{
+				Success:      false,
+				Message:      "Untuk membatalkan transaksi terakhir, tulis eksplisit misalnya 'batalkan transaksi terakhir'.",
+				ParsedIntent: intent,
+			}, nil
+		}
 		result, err := s.cancelLatestTransaction(userID)
 		if err != nil {
 			if errors.Is(err, ErrNoTransactionToCancel) ||
@@ -294,7 +352,7 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		}, nil
 
 	case models.IntentConversation:
-		msg := strings.TrimSpace(intent.Reply)
+		msg := truncateRunes(strings.TrimSpace(intent.Reply), maxReplyRunes)
 		if msg == "" {
 			msg = "Halo! Saya Money Tracker AI. Tulis transaksimu dengan bahasa sehari-hari, atau kirim /help untuk panduan."
 		}

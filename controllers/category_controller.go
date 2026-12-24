@@ -66,7 +66,14 @@ func (ctrl *CategoryController) CreateCategory(c *gin.Context) {
 
 	category, err := ctrl.service.CreateCategory(userID, body.Name, body.Type)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		if errors.Is(err, services.ErrCategoryNameEmpty) ||
+			errors.Is(err, services.ErrCategoryTypeInvalid) ||
+			errors.Is(err, services.ErrCategoryAlreadyExist) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		} else {
+			log.Printf("[ERROR] CreateCategory: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		}
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"data": category, "message": "Category created successfully"})
@@ -82,7 +89,13 @@ func (ctrl *CategoryController) DeleteCategory(c *gin.Context) {
 	}
 
 	if err := ctrl.service.DeleteCategory(uint(id), userID); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		if errors.Is(err, services.ErrCategoryNotFound) ||
+			errors.Is(err, services.ErrCategoryGlobal) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		} else {
+			log.Printf("[ERROR] DeleteCategory: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		}
 		return
 	}
 

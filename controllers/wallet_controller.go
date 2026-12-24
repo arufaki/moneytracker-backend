@@ -56,7 +56,7 @@ func (ctrl *WalletController) CreateWallet(c *gin.Context) {
 	userID := c.MustGet("userID").(uint)
 	var body struct {
 		Name    string  `json:"name" binding:"required,max=100"`
-		Balance float64 `json:"balance" binding:"gte=0"`
+		Balance float64 `json:"balance" binding:"gte=0,lte=9999999999999"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		log.Printf("[SECURITY] Validation failure on POST /api/wallets from IP %s", c.ClientIP())
@@ -66,7 +66,15 @@ func (ctrl *WalletController) CreateWallet(c *gin.Context) {
 
 	wallet, err := ctrl.service.CreateWallet(userID, body.Name, body.Balance)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		if errors.Is(err, services.ErrWalletNameEmpty) ||
+			errors.Is(err, services.ErrWalletBalanceNegative) ||
+			errors.Is(err, services.ErrWalletAlreadyExists) ||
+			errors.Is(err, services.ErrWalletBalanceTooLarge) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		} else {
+			log.Printf("[ERROR] CreateWallet: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		}
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"data": wallet, "message": "Wallet created successfully"})
