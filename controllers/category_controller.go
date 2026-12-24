@@ -89,8 +89,9 @@ func (ctrl *CategoryController) DeleteCategory(c *gin.Context) {
 	}
 
 	if err := ctrl.service.DeleteCategory(uint(id), userID); err != nil {
-		if errors.Is(err, services.ErrCategoryNotFound) ||
-			errors.Is(err, services.ErrCategoryGlobal) {
+		if errors.Is(err, services.ErrCategoryNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		} else if errors.Is(err, services.ErrCategoryGlobal) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		} else {
 			log.Printf("[ERROR] DeleteCategory: %v", err)
