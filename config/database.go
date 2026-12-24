@@ -116,6 +116,44 @@ func ensureAvatarColumn(exec func(query string) error) error {
 	return nil
 }
 
+// googleLoginCodesTableDDL membuat tabel kode login Google sekali
+// pakai. Sama seperti avatarColumnDDL, ini dijalankan di setiap
+// startup termasuk cold start Vercel (AutoMigrate penuh dilewati di
+// sana): tanpa tabel ini callback Google gagal menyimpan kode dan
+// login Google rusak setelah deploy. CREATE TABLE IF NOT EXISTS
+// adalah satu round-trip dan no-op bila tabel sudah ada. Definisi
+// kolom mengikuti models.GoogleLoginCode; constraint FK dinamai
+// seperti konvensi GORM supaya AutoMigrate lokal tidak menambah FK
+// duplikat.
+const googleLoginCodesTableDDL = "CREATE TABLE IF NOT EXISTS google_login_codes (" +
+	"id bigserial PRIMARY KEY, " +
+	"code_hash varchar(64) NOT NULL UNIQUE, " +
+	"user_id bigint NOT NULL, " +
+	"expires_at timestamptz NOT NULL, " +
+	"created_at timestamptz NOT NULL DEFAULT now(), " +
+	"CONSTRAINT fk_google_login_codes_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)"
+
+// EnsureGoogleLoginCodesTable menjalankan googleLoginCodesTableDDL
+// dengan timeout supaya cold start tidak menggantung tanpa batas.
+// Pemanggil harus gagal keras (log.Fatal) bila ini error, sama
+// seperti EnsureAvatarColumn.
+func EnsureGoogleLoginCodesTable(db *gorm.DB) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return ensureGoogleLoginCodesTable(func(query string) error {
+		return db.WithContext(ctx).Exec(query).Error
+	})
+}
+
+// ensureGoogleLoginCodesTable dipisah dari GORM agar bisa dites
+// tanpa database.
+func ensureGoogleLoginCodesTable(exec func(query string) error) error {
+	if err := exec(googleLoginCodesTableDDL); err != nil {
+		return fmt.Errorf("ensure google_login_codes table: %w", err)
+	}
+	return nil
+}
+
 // MigrateAndSeed menjalankan auto-migration dan seeding data default
 func MigrateAndSeed(db *gorm.DB) {
 	// Auto-migrate semua model
@@ -123,6 +161,7 @@ func MigrateAndSeed(db *gorm.DB) {
 		&models.User{},
 		&models.EmailVerification{},
 		&models.RefreshToken{},
+		&models.GoogleLoginCode{},
 		&models.Wallet{},
 		&models.Category{},
 		&models.Transaction{},

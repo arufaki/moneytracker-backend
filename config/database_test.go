@@ -40,6 +40,42 @@ func TestEnsureAvatarColumnPropagatesError(t *testing.T) {
 	}
 }
 
+func TestEnsureGoogleLoginCodesTableRunsIdempotentDDL(t *testing.T) {
+	var got string
+	calls := 0
+	err := ensureGoogleLoginCodesTable(func(query string) error {
+		got = query
+		calls++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("exec dipanggil %d kali, mau 1", calls)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS google_login_codes",
+		"code_hash varchar(64) NOT NULL UNIQUE",
+		"user_id bigint NOT NULL",
+		"expires_at timestamptz NOT NULL",
+		"created_at timestamptz NOT NULL",
+		"REFERENCES users(id) ON DELETE CASCADE",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("DDL %q tidak mengandung %q", got, want)
+		}
+	}
+}
+
+func TestEnsureGoogleLoginCodesTablePropagatesError(t *testing.T) {
+	boom := errors.New("permission denied")
+	err := ensureGoogleLoginCodesTable(func(string) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("err=%v, mau membungkus %v", err, boom)
+	}
+}
+
 func TestShouldRunMigrationMatrix(t *testing.T) {
 	cases := []struct {
 		runMigration, vercel string

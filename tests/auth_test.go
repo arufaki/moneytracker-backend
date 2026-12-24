@@ -220,8 +220,9 @@ func TestAuth_Flow(t *testing.T) {
 		userRepo := repositories.NewUserRepository(config.DB)
 		emailVerifRepo := repositories.NewEmailVerificationRepository(config.DB)
 		refreshRepo := repositories.NewRefreshTokenRepository(config.DB)
+		googleCodeRepo := repositories.NewGoogleLoginCodeRepository(config.DB)
 		emailSvc := services.NewEmailService()
-		authSvcWithMock := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, emailSvc, mockOAuth)
+		authSvcWithMock := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, googleCodeRepo, emailSvc, mockOAuth)
 
 		// 1. Google OAuth user baru
 		mockOAuth.On("ExchangeCode", "code-new").Return(&services.GoogleUserInfo{
@@ -231,7 +232,10 @@ func TestAuth_Flow(t *testing.T) {
 			Name:          "Google New",
 		}, nil).Once()
 
-		acc1, ref1, err := authSvcWithMock.GoogleLogin("code-new")
+		loginCode1, err := authSvcWithMock.GoogleLogin("code-new")
+		assert.NoError(t, err)
+		assert.Len(t, loginCode1, 64)
+		acc1, ref1, err := authSvcWithMock.ExchangeGoogleLoginCode(loginCode1)
 		assert.NoError(t, err)
 		assert.NotEmpty(t, acc1)
 		assert.NotEmpty(t, ref1)
@@ -256,7 +260,10 @@ func TestAuth_Flow(t *testing.T) {
 			Name:          "Manual Link",
 		}, nil).Once()
 
-		acc2, ref2, err := authSvcWithMock.GoogleLogin("code-link")
+		loginCode2, err := authSvcWithMock.GoogleLogin("code-link")
+		assert.NoError(t, err)
+		assert.Len(t, loginCode2, 64)
+		acc2, ref2, err := authSvcWithMock.ExchangeGoogleLoginCode(loginCode2)
 		assert.NoError(t, err)
 		assert.NotEmpty(t, acc2)
 		assert.NotEmpty(t, ref2)
@@ -274,7 +281,10 @@ func TestAuth_Flow(t *testing.T) {
 			Name:          "Google New",
 		}, nil).Once()
 
-		acc3, ref3, err := authSvcWithMock.GoogleLogin("code-existing")
+		loginCode3, err := authSvcWithMock.GoogleLogin("code-existing")
+		assert.NoError(t, err)
+		assert.Len(t, loginCode3, 64)
+		acc3, ref3, err := authSvcWithMock.ExchangeGoogleLoginCode(loginCode3)
 		assert.NoError(t, err)
 		assert.NotEmpty(t, acc3)
 		assert.NotEmpty(t, ref3)

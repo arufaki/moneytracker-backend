@@ -38,6 +38,9 @@ func SetupRoutes(r *gin.Engine, cfg RouterConfig) {
 		auth.POST("/refresh", middleware.RateLimiter(120, 5*time.Minute), cfg.AuthController.Refresh)
 		auth.GET("/google", cfg.AuthController.GoogleRedirect)
 		auth.GET("/google/callback", cfg.AuthController.GoogleCallback)
+		// Penukaran kode sekali pakai menjadi sesi: sekali per login
+		// Google yang sah, jadi limitnya jauh lebih ketat dari refresh.
+		auth.POST("/google/exchange", middleware.RateLimiter(20, 5*time.Minute), cfg.AuthController.GoogleExchange)
 
 		// Protected Auth route
 		auth.POST("/logout", middleware.JWTAuth(), cfg.AuthController.Logout)

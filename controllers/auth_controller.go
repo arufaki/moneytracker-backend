@@ -122,7 +122,8 @@ func respondAuthError(c *gin.Context, op string, err error) {
 		errors.Is(err, services.ErrEmailNotVerified),
 		errors.Is(err, services.ErrUseGoogleLogin),
 		errors.Is(err, services.ErrInvalidRefreshToken),
-		errors.Is(err, services.ErrRefreshTokenExpired):
+		errors.Is(err, services.ErrRefreshTokenExpired),
+		errors.Is(err, services.ErrInvalidGoogleLoginCode):
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 	default:
 		log.Printf("[ERROR] %s: %v", op, err)
@@ -216,7 +217,7 @@ func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
 		return
 	}
 
-	access, refresh, err := ctrl.authSvc.GoogleLogin(code)
+	loginCode, err := ctrl.authSvc.GoogleLogin(code)
 	if err != nil {
 		respondAuthError(c, "GoogleCallback", err)
 		return
@@ -231,9 +232,60 @@ func (ctrl *AuthController) GoogleCallback(c *gin.Context) {
 	}
 	frontendURL = strings.TrimRight(frontendURL, "/")
 
-	setRefreshCookie(c, refresh)
-	redirectTarget := fmt.Sprintf("%s/auth-callback?access_token=%s", frontendURL, url.QueryEscape(access))
+	// Hanya kode sekali pakai berumur 90 detik yang masuk URL: tidak
+	// ada access token di query string (history/log/Referer) dan
+	// tidak ada cookie refresh di respons redirect ini. Frontend
+	// menukar kode lewat POST /auth/google/exchange.
+	c.Header("Cache-Control", "no-store")
+	redirectTarget := fmt.Sprintf("%s/auth-callback?code=%s", frontendURL, url.QueryEscape(loginCode))
 	c.Redirect(http.StatusTemporaryRedirect, redirectTarget)
+}
+
+type GoogleExchangeInput struct {
+	Code string `json:"code"`
+}
+
+// GoogleExchange menukar kode sekali pakai dari redirect callback
+// Google menjadi sesi: access token di body JSON dan refresh token
+// di cookie HttpOnly, persis atribut login biasa. Endpoint ini
+// menerbitkan kredensial, jadi dilindungi seperti refresh/logout
+// (header kustom + Origin allowlist) dan di-rate-limit ketat di
+// routes. Kode salah, kedaluwarsa, sudah dipakai, atau salah format
+// semuanya menerima error generik yang sama.
+func (ctrl *AuthController) GoogleExchange(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireCookieCSRF(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Invalid request origin"})
+		return
+	}
+	var input GoogleExchangeInput
+	if err := c.ShouldBindJSON(&input); err != nil || !validLoginCodeFormat(input.Code) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": services.ErrInvalidGoogleLoginCode.Error()})
+		return
+	}
+	access, refresh, err := ctrl.authSvc.ExchangeGoogleLoginCode(input.Code)
+	if err != nil {
+		respondAuthError(c, "GoogleExchange", err)
+		return
+	}
+	setRefreshCookie(c, refresh)
+	c.JSON(http.StatusOK, gin.H{
+		"access_token": access,
+	})
+}
+
+// validLoginCodeFormat memeriksa format kode yang diterbitkan
+// backend: 64 karakter hex huruf kecil (32 byte acak).
+func validLoginCodeFormat(code string) bool {
+	if len(code) != 64 {
+		return false
+	}
+	for _, ch := range code {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (ctrl *AuthController) Refresh(c *gin.Context) {

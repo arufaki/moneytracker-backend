@@ -41,6 +41,11 @@ func initApp() {
 	if err := config.EnsureAvatarColumn(config.DB); err != nil {
 		log.Fatal(err)
 	}
+	// Tabel kode login Google sekali pakai wajib ada sebelum request
+	// pertama, termasuk saat AutoMigrate dilewati di Vercel.
+	if err := config.EnsureGoogleLoginCodesTable(config.DB); err != nil {
+		log.Fatal(err)
+	}
 	if config.ShouldRunMigration() {
 		config.MigrateAndSeed(config.DB)
 	}
@@ -48,13 +53,14 @@ func initApp() {
 	userRepo := repositories.NewUserRepository(config.DB)
 	emailVerifRepo := repositories.NewEmailVerificationRepository(config.DB)
 	refreshRepo := repositories.NewRefreshTokenRepository(config.DB)
+	googleCodeRepo := repositories.NewGoogleLoginCodeRepository(config.DB)
 	walletRepo := repositories.NewWalletRepository(config.DB)
 	categoryRepo := repositories.NewCategoryRepository(config.DB)
 
 	// Services
 	emailSvc := services.NewEmailService()
 	oauthSvc := services.NewOAuthService()
-	authSvc := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, emailSvc, oauthSvc)
+	authSvc := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, googleCodeRepo, emailSvc, oauthSvc)
 	walletSvc := services.NewWalletService(walletRepo)
 	categorySvc := services.NewCategoryService(categoryRepo)
 

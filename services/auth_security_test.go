@@ -131,7 +131,7 @@ func newAuthSvcForTest(oauth OAuthService) (AuthService, *fullFakeUserRepo, *fak
 	users := newFullFakeUserRepo()
 	evRepo := &fakeEmailVerifRepo{}
 	emailSvc := &fakeEmailSvc{}
-	svc := NewAuthService(users, evRepo, &memRefreshRepo{}, emailSvc, oauth)
+	svc := NewAuthService(users, evRepo, &memRefreshRepo{}, newMemGoogleLoginCodeRepo(), emailSvc, oauth)
 	return svc, users, evRepo, emailSvc
 }
 
@@ -172,7 +172,7 @@ func TestGoogleLoginRequiresVerifiedEmail(t *testing.T) {
 	svc, users, _, _ := newAuthSvcForTest(unverified)
 	// Victim already has a password account with that email.
 	_ = users.Create(&models.User{Email: "korban@example.com", Name: "Korban", IsVerified: true})
-	if _, _, err := svc.GoogleLogin("code"); !errors.Is(err, ErrGoogleEmailNotVerified) {
+	if _, err := svc.GoogleLogin("code"); !errors.Is(err, ErrGoogleEmailNotVerified) {
 		t.Fatalf("email google belum terverifikasi: err=%v", err)
 	}
 	if _, err := users.FindByGoogleID("gid-1"); err == nil {
@@ -183,9 +183,13 @@ func TestGoogleLoginRequiresVerifiedEmail(t *testing.T) {
 		ID: "gid-2", Email: "baru@example.com", EmailVerified: true, Name: "Baru",
 	}}
 	svc2, _, _, _ := newAuthSvcForTest(verified)
-	access, refresh, err := svc2.GoogleLogin("code")
-	if err != nil || access == "" || refresh == "" {
+	loginCode, err := svc2.GoogleLogin("code")
+	if err != nil || len(loginCode) != 64 {
 		t.Fatalf("google login terverifikasi gagal: err=%v", err)
+	}
+	access, refresh, err := svc2.ExchangeGoogleLoginCode(loginCode)
+	if err != nil || access == "" || refresh == "" {
+		t.Fatalf("exchange kode login gagal: err=%v", err)
 	}
 }
 
@@ -205,7 +209,7 @@ func TestRefreshRotationAndLogoutRevoke(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret")
 	users := newFullFakeUserRepo()
 	refreshRepo := &memRefreshRepo{}
-	svc := NewAuthService(users, &fakeEmailVerifRepo{}, refreshRepo, &fakeEmailSvc{}, &fakeOAuthSvc{})
+	svc := NewAuthService(users, &fakeEmailVerifRepo{}, refreshRepo, newMemGoogleLoginCodeRepo(), &fakeEmailSvc{}, &fakeOAuthSvc{})
 
 	raw, hashed := generateRefreshTokenPair()
 	refreshRepo.stored = &models.RefreshToken{

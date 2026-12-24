@@ -24,7 +24,11 @@ type AuthService interface {
 	Register(email, name, password string) error
 	VerifyEmail(token string) error
 	Login(email, password string) (accessToken, refreshToken string, err error)
-	GoogleLogin(code string) (accessToken, refreshToken string, err error)
+	// GoogleLogin menukar kode OAuth Google menjadi kode login sekali
+	// pakai (bukan token): kode inilah yang boleh muncul di URL
+	// redirect ke frontend, lalu ditukar lewat ExchangeGoogleLoginCode.
+	GoogleLogin(code string) (loginCode string, err error)
+	ExchangeGoogleLoginCode(loginCode string) (accessToken, refreshToken string, err error)
 	RefreshToken(refreshToken string) (newAccessToken, newRefreshToken string, err error)
 	Logout(refreshToken string) error
 }
@@ -42,13 +46,19 @@ var (
 	ErrInvalidRefreshToken      = errors.New("invalid refresh token")
 	ErrRefreshTokenExpired      = errors.New("refresh token expired")
 	ErrGoogleEmailNotVerified   = errors.New("google account email is not verified")
-	ErrNameEmpty                = errors.New("name cannot be empty")
+	// ErrInvalidGoogleLoginCode adalah satu-satunya error untuk kode
+	// login Google yang salah format, tidak dikenal, kedaluwarsa,
+	// atau sudah dipakai: responsnya harus identik supaya penyerang
+	// tidak bisa membedakan keadaan kode.
+	ErrInvalidGoogleLoginCode = errors.New("invalid or expired login code")
+	ErrNameEmpty              = errors.New("name cannot be empty")
 )
 
 type authService struct {
 	userRepo       repositories.UserRepository
 	emailVerifRepo repositories.EmailVerificationRepository
 	refreshRepo    repositories.RefreshTokenRepository
+	googleCodeRepo repositories.GoogleLoginCodeRepository
 	emailSvc       EmailService
 	oauthSvc       OAuthService
 }
@@ -57,6 +67,7 @@ func NewAuthService(
 	userRepo repositories.UserRepository,
 	emailVerifRepo repositories.EmailVerificationRepository,
 	refreshRepo repositories.RefreshTokenRepository,
+	googleCodeRepo repositories.GoogleLoginCodeRepository,
 	emailSvc EmailService,
 	oauthSvc OAuthService,
 ) AuthService {
@@ -64,6 +75,7 @@ func NewAuthService(
 		userRepo:       userRepo,
 		emailVerifRepo: emailVerifRepo,
 		refreshRepo:    refreshRepo,
+		googleCodeRepo: googleCodeRepo,
 		emailSvc:       emailSvc,
 		oauthSvc:       oauthSvc,
 	}
@@ -173,10 +185,10 @@ func (s *authService) Login(email, password string) (string, string, error) {
 	return s.issueTokens(user.ID)
 }
 
-func (s *authService) GoogleLogin(code string) (string, string, error) {
+func (s *authService) GoogleLogin(code string) (string, error) {
 	userInfo, err := s.oauthSvc.ExchangeCode(code)
 	if err != nil {
-		return "", "", fmt.Errorf("oauth exchange failed: %w", err)
+		return "", fmt.Errorf("oauth exchange failed: %w", err)
 	}
 	// Linking by email is only safe when Google asserts the address is
 	// verified; otherwise an unverified Google account carrying someone
@@ -184,7 +196,7 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 	userInfo.Email = strings.ToLower(strings.TrimSpace(userInfo.Email))
 	userInfo.Name = sanitizeDisplayName(userInfo.Name)
 	if userInfo.ID == "" || userInfo.Email == "" || !userInfo.EmailVerified {
-		return "", "", ErrGoogleEmailNotVerified
+		return "", ErrGoogleEmailNotVerified
 	}
 
 	var user *models.User
@@ -197,7 +209,7 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 			userByEmail.GoogleID = &userInfo.ID
 			userByEmail.IsVerified = true
 			if err := s.userRepo.Update(userByEmail); err != nil {
-				return "", "", fmt.Errorf("failed to link Google ID: %w", err)
+				return "", fmt.Errorf("failed to link Google ID: %w", err)
 			}
 			user = userByEmail
 		} else {
@@ -208,13 +220,74 @@ func (s *authService) GoogleLogin(code string) (string, string, error) {
 				IsVerified: true,
 			}
 			if err := s.userRepo.Create(newUser); err != nil {
-				return "", "", fmt.Errorf("failed to create user via Google: %w", err)
+				return "", fmt.Errorf("failed to create user via Google: %w", err)
 			}
 			user = newUser
 		}
 	}
 
-	return s.issueTokens(user.ID)
+	// Jangan pernah mengembalikan token di sini: hasil GoogleLogin
+	// berakhir di URL redirect browser (?code=...), yang tercatat di
+	// history, log proxy, dan Referer. Sebagai gantinya buat kode
+	// sekali pakai berumur 90 detik; hanya hash-nya yang disimpan.
+	// Frontend menukarnya lewat POST /auth/google/exchange, dan di
+	// sanalah access token + cookie refresh diterbitkan.
+	now := time.Now()
+	// Bersihkan kode kedaluwarsa secara oportunistik; kegagalan
+	// bersih-bersih tidak boleh menggagalkan login.
+	_ = s.googleCodeRepo.DeleteExpired(now)
+	codeBytes := make([]byte, 32)
+	if _, err := rand.Read(codeBytes); err != nil {
+		return "", fmt.Errorf("failed to generate login code: %w", err)
+	}
+	loginCode := hex.EncodeToString(codeBytes)
+	record := &models.GoogleLoginCode{
+		CodeHash:  hashToken(loginCode),
+		UserID:    user.ID,
+		ExpiresAt: now.Add(googleLoginCodeTTL),
+	}
+	if err := s.googleCodeRepo.Create(record); err != nil {
+		return "", fmt.Errorf("failed to store login code: %w", err)
+	}
+	return loginCode, nil
+}
+
+// googleLoginCodeTTL: cukup untuk satu redirect + satu POST dari
+// frontend, sesingkat mungkin untuk membatasi jendela penyalahgunaan
+// kode yang bocor dari URL.
+const googleLoginCodeTTL = 90 * time.Second
+
+// ExchangeGoogleLoginCode menukar kode sekali pakai dari redirect
+// callback Google menjadi sesi penuh. Konsumsi kode atomik di
+// repository (DELETE ... RETURNING), jadi replay dan race dua
+// request bersamaan hanya bisa dimenangkan satu. Semua kegagalan
+// kode menghasilkan ErrInvalidGoogleLoginCode yang sama.
+func (s *authService) ExchangeGoogleLoginCode(loginCode string) (string, string, error) {
+	if !validGoogleLoginCode(loginCode) {
+		return "", "", ErrInvalidGoogleLoginCode
+	}
+	userID, err := s.googleCodeRepo.Consume(hashToken(loginCode), time.Now())
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", ErrInvalidGoogleLoginCode
+		}
+		return "", "", err
+	}
+	return s.issueTokens(userID)
+}
+
+// validGoogleLoginCode memeriksa format persis yang diterbitkan
+// GoogleLogin: 32 byte acak sebagai 64 karakter hex huruf kecil.
+func validGoogleLoginCode(code string) bool {
+	if len(code) != 64 {
+		return false
+	}
+	for _, ch := range code {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // dummyPasswordHash is a cost-12 bcrypt hash of a throwaway password,

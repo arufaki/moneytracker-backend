@@ -39,6 +39,7 @@ func SetupTestDB() {
 		&models.Transaction{},
 		&models.Wallet{},
 		&models.Category{},
+		&models.GoogleLoginCode{},
 		&models.RefreshToken{},
 		&models.EmailVerification{},
 		&models.User{},
@@ -47,6 +48,7 @@ func SetupTestDB() {
 		&models.User{},
 		&models.EmailVerification{},
 		&models.RefreshToken{},
+		&models.GoogleLoginCode{},
 		&models.Wallet{},
 		&models.Category{},
 		&models.Transaction{},
@@ -61,12 +63,13 @@ func SetupTestRouter() {
 	userRepo := repositories.NewUserRepository(config.DB)
 	emailVerifRepo := repositories.NewEmailVerificationRepository(config.DB)
 	refreshRepo := repositories.NewRefreshTokenRepository(config.DB)
+	googleCodeRepo := repositories.NewGoogleLoginCodeRepository(config.DB)
 	walletRepo := repositories.NewWalletRepository(config.DB)
 	categoryRepo := repositories.NewCategoryRepository(config.DB)
 
 	emailSvc := services.NewEmailService()
 	oauthSvc := services.NewOAuthService()
-	authSvc := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, emailSvc, oauthSvc)
+	authSvc := services.NewAuthService(userRepo, emailVerifRepo, refreshRepo, googleCodeRepo, emailSvc, oauthSvc)
 	walletSvc := services.NewWalletService(walletRepo)
 	categorySvc := services.NewCategoryService(categoryRepo)
 	analyticsSvc := services.NewAnalyticsService(config.DB)
@@ -116,6 +119,7 @@ func CleanDatabase() {
 		config.DB.Exec("TRUNCATE TABLE wallets RESTART IDENTITY CASCADE;")
 		config.DB.Exec("TRUNCATE TABLE categories RESTART IDENTITY CASCADE;")
 		config.DB.Exec("TRUNCATE TABLE ai_logs RESTART IDENTITY CASCADE;")
+		config.DB.Exec("TRUNCATE TABLE google_login_codes RESTART IDENTITY CASCADE;")
 		config.DB.Exec("TRUNCATE TABLE refresh_tokens RESTART IDENTITY CASCADE;")
 		config.DB.Exec("TRUNCATE TABLE email_verifications RESTART IDENTITY CASCADE;")
 		config.DB.Exec("TRUNCATE TABLE users RESTART IDENTITY CASCADE;")

@@ -412,10 +412,29 @@ Redirect pengguna ke halaman login Google OAuth. Tidak ada request body.
 
 **GET /auth/google/callback**
 
-Callback dari Google setelah autentikasi OAuth. Sistem membuat atau menghubungkan akun, kemudian redirect ke frontend dengan access token dan refresh token sebagai query parameter.
+Callback dari Google setelah autentikasi OAuth. Sistem membuat atau menghubungkan akun, kemudian redirect ke frontend dengan kode login sekali pakai (berumur 90 detik, hanya hash-nya yang disimpan di database). Tidak ada access token atau refresh token di URL redirect.
 
-Redirect target: `<FRONTEND_URL>/auth/callback?access_token=...&refresh_token=...`
+Redirect target: `<FRONTEND_URL>/auth-callback?code=<kode-sekali-pakai>`
 
+---
+
+**POST /auth/google/exchange**
+
+Menukar kode sekali pakai dari redirect callback menjadi sesi. Wajib header `X-Requested-With: XMLHttpRequest` dan `Origin` frontend yang diizinkan. Kode salah, kedaluwarsa, atau sudah dipakai menerima error generik yang sama (`401`).
+
+Request body:
+```json
+{
+  "code": "<kode-sekali-pakai>"
+}
+```
+
+Response `200 OK` (refresh token dikirim sebagai cookie `HttpOnly`, bukan di body):
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+```
 ---
 
 **POST /auth/refresh**
