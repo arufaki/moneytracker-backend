@@ -15,7 +15,7 @@ import (
 )
 
 type TransactionService interface {
-	ProcessChatMessage(userID uint, userMessage string) (*models.ChatResponse, error)
+	ProcessChatMessage(userID uint, userMessage string, history []models.ChatHistoryItem) (*models.ChatResponse, error)
 	ListTransactions(userID uint, limit, offset int) (*models.TransactionListResponse, error)
 	CancelTransaction(userID, transactionID uint) (*models.CancelTransactionResult, error)
 }
@@ -67,7 +67,7 @@ func (s *transactionService) getOrCreateWallet(userID uint, rawName string, init
 	return wallet, nil
 }
 
-func (s *transactionService) ProcessChatMessage(userID uint, userMessage string) (*models.ChatResponse, error) {
+func (s *transactionService) ProcessChatMessage(userID uint, userMessage string, history []models.ChatHistoryItem) (*models.ChatResponse, error) {
 	// Give the AI the user's existing wallet/category names (names only,
 	// never balances) so it reuses their exact spelling instead of creating
 	// near-duplicates. A lookup failure only loses that hint.
@@ -90,7 +90,7 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		categoryNames = dedupeNames(categoryNames)
 	}
 
-	intent, err := s.aiSvc.ParseIntentPrompt(userMessage, userID, walletNames, categoryNames)
+	intent, err := s.aiSvc.ParseIntentPrompt(userMessage, sanitizeChatHistory(history), userID, walletNames, categoryNames)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse intent: %w", err)
 	}
@@ -137,8 +137,9 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 
 			case models.ActionDeleteWallet:
 				name := strings.Title(strings.ToLower(sanitizeDisplayName(act.Wallet)))
-				// Destructive: only when the user's own message explicitly
-				// asks to delete this named wallet (see chat_validation.go).
+				// Destructive: only when the user's own LATEST message
+				// explicitly asks to delete this named wallet (see
+				// chat_validation.go). Conversation history never counts.
 				if !explicitDeleteWallet(userMessage, act.Wallet) && !explicitDeleteWallet(userMessage, name) {
 					msgs = append(msgs, "Untuk menghapus wallet, tulis eksplisit misalnya 'hapus wallet "+name+"'.")
 					continue
@@ -322,6 +323,7 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string)
 		}, nil
 
 	case models.IntentCancelTransaction:
+		// Latest message only: history must not authorise a cancellation.
 		if !explicitCancel(userMessage) {
 			return &models.ChatResponse{
 				Success:      false,

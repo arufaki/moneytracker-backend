@@ -40,7 +40,7 @@ func (ctrl *ChatController) Chat(c *gin.Context) {
 		return
 	}
 
-	resp, err := ctrl.service.ProcessChatMessage(userID, req.Message)
+	resp, err := ctrl.service.ProcessChatMessage(userID, req.Message, req.History)
 	if err != nil {
 		if errors.Is(err, services.ErrInsufficientBalance) {
 			c.JSON(http.StatusBadRequest, gin.H{

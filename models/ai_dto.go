@@ -29,18 +29,37 @@ const (
 
 // FinanceQuery describes a read-only question about the user's recorded
 // finances. The AI only classifies the question; the backend answers it from
-// the database so figures are never invented by the model.
+// the database so figures are never invented by the model. Every field is
+// validated against a whitelist in the service layer before use.
 //
 // Kind is one of: wallet_balance, total_balance, list_wallets,
 // list_categories, monthly_income, monthly_expense, category_expense,
-// top_expense_category, budget_remaining, recent_transactions, today_expense.
-// Period is one of: this_month, last_month, today (empty means this_month).
+// top_expense_category, budget_remaining, recent_transactions, today_expense,
+// transaction_list, period_summary, extremes, wallet_arithmetic,
+// income_vs_expense, compare_periods.
+// Period is one of: today, yesterday, this_week, last_week, this_month,
+// last_month, a specific month "YYYY-MM", or a specific date "YYYY-MM-DD"
+// (empty means this_month). Date ("YYYY-MM-DD") is an alias for a specific
+// day and wins over Period when both are set.
+// Type optionally filters transaction queries: "expense" or "income"
+// (empty means expense for period_summary/extremes/compare_periods, and
+// both types for transaction_list).
+// Wallets names the wallets for wallet_arithmetic; Operation is one of
+// sum (default), difference, largest, smallest.
+// ExcludeTransfers: nil (unset) means the chat default — transfers/top-ups
+// between the user's own wallets are NOT counted as real income/expense.
+// Only an explicit false (the user asked to include transfers) counts them.
 type FinanceQuery struct {
-	Kind     string `json:"kind"`
-	Wallet   string `json:"wallet,omitempty"`
-	Category string `json:"category,omitempty"`
-	Period   string `json:"period,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	Kind             string   `json:"kind"`
+	Wallet           string   `json:"wallet,omitempty"`
+	Wallets          []string `json:"wallets,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	Period           string   `json:"period,omitempty"`
+	Date             string   `json:"date,omitempty"`
+	Type             string   `json:"type,omitempty"`
+	Operation        string   `json:"operation,omitempty"`
+	ExcludeTransfers *bool    `json:"exclude_transfers,omitempty"`
+	Limit            int      `json:"limit,omitempty"`
 }
 
 type ParsedAction struct {

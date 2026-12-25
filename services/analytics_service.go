@@ -88,12 +88,70 @@ func (s *analyticsService) GetMonthlySummary(userID uint, month int, year int) (
 		})
 	}
 
+	// First transaction month (all time, Asia/Jakarta) so the frontend can
+	// bound month navigation. Null when the user has no transactions yet.
+	// Row().Scan into any: the MIN aggregate is time.Time on Postgres and
+	// a string on some other drivers (see firstTransactionMonth).
+	var firstTx any
+	if err := s.db.Table("transactions").
+		Joins("JOIN wallets ON wallets.id = transactions.wallet_id").
+		Where("wallets.user_id = ?", userID).
+		Select("MIN(transactions.created_at)").Row().Scan(&firstTx); err != nil {
+		return nil, fmt.Errorf("failed to query first transaction: %w", err)
+	}
+
 	return &models.MonthlySummary{
-		Month:      month,
-		Year:       year,
-		Income:     income,
-		Expense:    expense,
-		NetBalance: netBalance,
-		Breakdown:  breakdown,
+		Month:                 month,
+		Year:                  year,
+		Income:                income,
+		Expense:               expense,
+		NetBalance:            netBalance,
+		Breakdown:             breakdown,
+		FirstTransactionMonth: firstTransactionMonth(firstTx),
 	}, nil
+}
+
+// firstTransactionMonth formats the earliest transaction timestamp as
+// "YYYY-MM" in Asia/Jakarta, or nil when there is no transaction. The MIN
+// aggregate scans as time.Time on Postgres but as a string on some other
+// drivers, so both shapes are accepted.
+func firstTransactionMonth(first any) *string {
+	var t time.Time
+	switch v := first.(type) {
+	case nil:
+		return nil
+	case time.Time:
+		t = v
+	case string:
+		parsed, err := parseDBTimestamp(v)
+		if err != nil {
+			return nil
+		}
+		t = parsed
+	case []byte:
+		parsed, err := parseDBTimestamp(string(v))
+		if err != nil {
+			return nil
+		}
+		t = parsed
+	default:
+		return nil
+	}
+	month := t.In(jakartaLocation).Format("2006-01")
+	return &month
+}
+
+func parseDBTimestamp(v string) (time.Time, error) {
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognised timestamp %q", v)
 }

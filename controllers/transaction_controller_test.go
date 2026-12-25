@@ -20,7 +20,7 @@ type stubTransactionService struct {
 	cancelledID uint
 }
 
-func (s *stubTransactionService) ProcessChatMessage(userID uint, userMessage string) (*models.ChatResponse, error) {
+func (s *stubTransactionService) ProcessChatMessage(userID uint, userMessage string, history []models.ChatHistoryItem) (*models.ChatResponse, error) {
 	return nil, nil
 }
 

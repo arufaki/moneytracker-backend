@@ -15,4 +15,8 @@ type MonthlySummary struct {
 	Expense    float64             `json:"expense"`
 	NetBalance float64             `json:"net_balance"`
 	Breakdown  []CategoryBreakdown `json:"breakdown"`
+	// FirstTransactionMonth is the month ("YYYY-MM", Asia/Jakarta) of the
+	// user's earliest recorded transaction, or null when they have none.
+	// The frontend uses it to bound month navigation.
+	FirstTransactionMonth *string `json:"first_transaction_month"`
 }

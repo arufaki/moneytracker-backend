@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -76,28 +77,6 @@ func formatSignedRupiah(amount float64, txType string) string {
 		return "-" + formatRupiah(math.Abs(amount))
 	}
 	return "+" + formatRupiah(math.Abs(amount))
-}
-
-// periodRange returns the [start, end) range for a query period in
-// Asia/Jakarta plus an Indonesian label such as "bulan ini (Desember 2026)".
-// Unknown or empty periods fall back to this_month.
-func periodRange(period string, now time.Time) (start, end time.Time, label string) {
-	local := now.In(jakartaLocation)
-	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, jakartaLocation)
-	monthStart := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, jakartaLocation)
-
-	switch strings.ToLower(strings.TrimSpace(period)) {
-	case "today":
-		return dayStart, dayStart.AddDate(0, 0, 1),
-			fmt.Sprintf("hari ini (%d %s %d)", local.Day(), indonesianMonths[local.Month()-1], local.Year())
-	case "last_month":
-		start = monthStart.AddDate(0, -1, 0)
-		return start, monthStart,
-			fmt.Sprintf("bulan lalu (%s %d)", indonesianMonths[start.Month()-1], start.Year())
-	default: // this_month
-		return monthStart, monthStart.AddDate(0, 1, 0),
-			fmt.Sprintf("bulan ini (%s %d)", indonesianMonths[local.Month()-1], local.Year())
-	}
 }
 
 // formatTxDate renders a transaction timestamp in Asia/Jakarta, e.g.
@@ -211,30 +190,19 @@ func (s *transactionService) recentTransactions(userID uint, limit int) ([]model
 	return items, nil
 }
 
-// sumTransactionsByType totals the user's transactions of one type in [start, end).
-func (s *transactionService) sumTransactionsByType(userID uint, txType string, start, end time.Time) (float64, error) {
-	var total float64
-	err := s.db.Table("transactions").
-		Joins("JOIN wallets ON wallets.id = transactions.wallet_id").
-		Where("wallets.user_id = ? AND transactions.type = ? AND transactions.created_at >= ? AND transactions.created_at < ?",
-			userID, txType, start, end).
-		Select("COALESCE(SUM(transactions.amount), 0)").Scan(&total).Error
-	if err != nil {
-		return 0, fmt.Errorf("failed to sum %s transactions: %w", txType, err)
-	}
-	return total, nil
-}
-
 // sumCategoryExpense totals expenses in a category (matched by name, so
 // duplicate global/user categories with the same name are combined).
-func (s *transactionService) sumCategoryExpense(userID uint, categoryName string, start, end time.Time) (float64, error) {
+func (s *transactionService) sumCategoryExpense(userID uint, categoryName string, start, end time.Time, excludeTransfer bool) (float64, error) {
 	var total float64
-	err := s.db.Table("transactions").
+	q := s.db.Table("transactions").
 		Joins("JOIN wallets ON wallets.id = transactions.wallet_id").
 		Joins("JOIN categories ON categories.id = transactions.category_id").
 		Where("wallets.user_id = ? AND transactions.type = ? AND LOWER(categories.name) = LOWER(?) AND transactions.created_at >= ? AND transactions.created_at < ?",
-			userID, string(models.TransactionTypeExpense), categoryName, start, end).
-		Select("COALESCE(SUM(transactions.amount), 0)").Scan(&total).Error
+			userID, string(models.TransactionTypeExpense), categoryName, start, end)
+	if excludeTransfer {
+		q = q.Where(excludeTransferSQL)
+	}
+	err := q.Select("COALESCE(SUM(transactions.amount), 0)").Scan(&total).Error
 	if err != nil {
 		return 0, fmt.Errorf("failed to sum category expense: %w", err)
 	}
@@ -321,12 +289,702 @@ func (s *transactionService) listWalletsMessage(userID uint) (string, error) {
 	return "Wallet kamu:\n" + strings.Join(lines, "\n"), nil
 }
 
+// periodInfo is a resolved query period in Asia/Jakarta: [start, end) plus
+// the equivalent previous period (for compare_periods) and Indonesian labels.
+type periodInfo struct {
+	start, end         time.Time
+	prevStart, prevEnd time.Time
+	label, prevLabel   string
+}
+
+var (
+	periodMonthPattern = regexp.MustCompile(`^\d{4}-\d{2}$`)
+	periodDatePattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+)
+
+func monthLabel(t time.Time) string {
+	return fmt.Sprintf("%s %d", indonesianMonths[t.Month()-1], t.Year())
+}
+
+func dateLabel(t time.Time) string {
+	return fmt.Sprintf("%d %s %d", t.Day(), indonesianMonths[t.Month()-1], t.Year())
+}
+
+// parsePeriod resolves a FinanceQuery period strictly: today, yesterday,
+// this_week, last_week, this_month, last_month, "YYYY-MM", or "YYYY-MM-DD"
+// (the date field is an alias for a specific day and wins over period).
+// Empty means this_month. Anything else is rejected (ok=false) instead of
+// silently falling back, so a malformed or injected period cannot quietly
+// answer a different question than the one asked.
+func parsePeriod(period, date string, now time.Time) (periodInfo, bool) {
+	local := now.In(jakartaLocation)
+	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, jakartaLocation)
+	monthStart := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, jakartaLocation)
+
+	value := strings.ToLower(strings.TrimSpace(period))
+	if strings.TrimSpace(date) != "" {
+		value = strings.TrimSpace(date)
+	}
+
+	day := func(start time.Time, label, prevLabel string) periodInfo {
+		return periodInfo{
+			start: start, end: start.AddDate(0, 0, 1),
+			prevStart: start.AddDate(0, 0, -1), prevEnd: start,
+			label: label, prevLabel: prevLabel,
+		}
+	}
+	month := func(start time.Time, label, prevLabel string) periodInfo {
+		return periodInfo{
+			start: start, end: start.AddDate(0, 1, 0),
+			prevStart: start.AddDate(0, -1, 0), prevEnd: start,
+			label: label, prevLabel: prevLabel,
+		}
+	}
+	weekLabel := func(monday time.Time) string {
+		sunday := monday.AddDate(0, 0, 6)
+		return fmt.Sprintf("%d %s – %d %s %d",
+			monday.Day(), indonesianMonthsShort[monday.Month()-1],
+			sunday.Day(), indonesianMonthsShort[sunday.Month()-1], sunday.Year())
+	}
+
+	switch value {
+	case "", "this_month":
+		prev := monthStart.AddDate(0, -1, 0)
+		return month(monthStart,
+			"bulan ini ("+monthLabel(local)+")",
+			"bulan lalu ("+monthLabel(prev)+")"), true
+	case "last_month":
+		start := monthStart.AddDate(0, -1, 0)
+		return month(start,
+			"bulan lalu ("+monthLabel(start)+")",
+			monthLabel(start.AddDate(0, -1, 0))), true
+	case "today":
+		return day(dayStart,
+			"hari ini ("+dateLabel(local)+")",
+			"kemarin ("+dateLabel(dayStart.AddDate(0, 0, -1))+")"), true
+	case "yesterday":
+		start := dayStart.AddDate(0, 0, -1)
+		return day(start,
+			"kemarin ("+dateLabel(start)+")",
+			dateLabel(start.AddDate(0, 0, -1))), true
+	case "this_week", "last_week":
+		// Weeks run Monday–Sunday.
+		monday := dayStart.AddDate(0, 0, -((int(local.Weekday()) + 6) % 7))
+		if value == "last_week" {
+			monday = monday.AddDate(0, 0, -7)
+		}
+		label := "minggu ini (" + weekLabel(monday) + ")"
+		prevLabel := "minggu lalu (" + weekLabel(monday.AddDate(0, 0, -7)) + ")"
+		if value == "last_week" {
+			label = "minggu lalu (" + weekLabel(monday) + ")"
+			prevLabel = weekLabel(monday.AddDate(0, 0, -7))
+		}
+		return periodInfo{
+			start: monday, end: monday.AddDate(0, 0, 7),
+			prevStart: monday.AddDate(0, 0, -7), prevEnd: monday,
+			label: label, prevLabel: prevLabel,
+		}, true
+	}
+
+	if periodMonthPattern.MatchString(value) {
+		start, err := time.ParseInLocation("2006-01", value, jakartaLocation)
+		if err != nil || start.Year() < 2000 || start.Year() > 2100 {
+			return periodInfo{}, false
+		}
+		return month(start, monthLabel(start), monthLabel(start.AddDate(0, -1, 0))), true
+	}
+	if periodDatePattern.MatchString(value) {
+		start, err := time.ParseInLocation("2006-01-02", value, jakartaLocation)
+		// Format-back equality rejects overflow dates such as 2026-02-30
+		// on parsers that normalise instead of erroring.
+		if err != nil || start.Format("2006-01-02") != value || start.Year() < 2000 || start.Year() > 2100 {
+			return periodInfo{}, false
+		}
+		return day(start, dateLabel(start), dateLabel(start.AddDate(0, 0, -1))), true
+	}
+	return periodInfo{}, false
+}
+
+// periodRange is the legacy wrapper kept for existing callers/tests: unknown
+// periods fall back to this_month. New query handling uses parsePeriod and
+// rejects unknown periods instead.
+func periodRange(period string, now time.Time) (start, end time.Time, label string) {
+	info, ok := parsePeriod(period, "", now)
+	if !ok {
+		info, _ = parsePeriod("this_month", "", now)
+	}
+	return info.start, info.end, info.label
+}
+
+// excludeTransfers resolves the chat default: transfers/top-ups between the
+// user's own wallets are not real income/expense, so they are excluded
+// unless the user explicitly asked to include them (ExcludeTransfers=false).
+// Asking about the Transfer category itself also counts them.
+func excludeTransfers(query *models.FinanceQuery, categoryName string) bool {
+	if query.ExcludeTransfers != nil {
+		return *query.ExcludeTransfers
+	}
+	return !isTransferCategory(categoryName)
+}
+
+func transferNote(excluded bool) string {
+	if excluded {
+		return "tidak termasuk transfer/top up antar wallet"
+	}
+	return "termasuk transfer/top up antar wallet"
+}
+
+// excludeTransferSQL mirrors isTransferCategory in SQL (normalised category
+// name is "transfer" or "topup"). Requires the categories LEFT JOIN from
+// historyBaseQuery.
+const excludeTransferSQL = "LOWER(REPLACE(REPLACE(REPLACE(COALESCE(categories.name, ''), ' ', ''), '-', ''), '_', '')) NOT IN ('transfer', 'topup')"
+
+var financeQueryKinds = map[string]bool{
+	"wallet_balance": true, "total_balance": true, "list_wallets": true,
+	"list_categories": true, "monthly_income": true, "monthly_expense": true,
+	"category_expense": true, "top_expense_category": true,
+	"budget_remaining": true, "recent_transactions": true, "today_expense": true,
+	"transaction_list": true, "period_summary": true, "extremes": true,
+	"wallet_arithmetic": true, "income_vs_expense": true, "compare_periods": true,
+}
+
+const maxQueryWallets = 20
+
+// validateFinanceQuery checks the AI-supplied query structure against the
+// whitelist before any of it reaches the database. Period format itself is
+// validated by parsePeriod where a period is used.
+func validateFinanceQuery(query *models.FinanceQuery) bool {
+	if query == nil || !financeQueryKinds[strings.ToLower(strings.TrimSpace(query.Kind))] {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Type)) {
+	case "", string(models.TransactionTypeExpense), string(models.TransactionTypeIncome):
+	default:
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Operation)) {
+	case "", "sum", "difference", "largest", "smallest":
+	default:
+		return false
+	}
+	if len(query.Wallets) > maxQueryWallets {
+		return false
+	}
+	for _, name := range append([]string{query.Wallet, query.Category}, query.Wallets...) {
+		if len([]rune(name)) > maxNameRunes {
+			return false
+		}
+	}
+	return true
+}
+
+// txFilter is the validated filter set shared by the period query kinds.
+type txFilter struct {
+	txType           string // "", expense, or income
+	wallet           string // canonical wallet name, "" = all
+	category         string // canonical category name, "" = all
+	excludeTransfers bool
+}
+
+func (f txFilter) describe() string {
+	var parts []string
+	if f.wallet != "" {
+		parts = append(parts, "di wallet "+f.wallet)
+	}
+	if f.category != "" {
+		parts = append(parts, "kategori "+f.category)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " " + strings.Join(parts, " ")
+}
+
+func typeWord(txType string) string {
+	if txType == string(models.TransactionTypeIncome) {
+		return "pemasukan"
+	}
+	return "pengeluaran"
+}
+
+// filteredTxQuery builds the user's transactions in [start, end) matching f.
+// Ownership is via the wallet join in historyBaseQuery; all values are bound
+// parameters.
+func (s *transactionService) filteredTxQuery(userID uint, start, end time.Time, f txFilter) *gorm.DB {
+	q := s.historyBaseQuery(userID).
+		Where("transactions.created_at >= ? AND transactions.created_at < ?", start, end)
+	if f.txType != "" {
+		q = q.Where("transactions.type = ?", f.txType)
+	}
+	if f.wallet != "" {
+		q = q.Where("LOWER(wallets.name) = LOWER(?)", f.wallet)
+	}
+	if f.category != "" {
+		q = q.Where("LOWER(COALESCE(categories.name, '')) = LOWER(?)", f.category)
+	}
+	if f.excludeTransfers {
+		q = q.Where(excludeTransferSQL)
+	}
+	return q
+}
+
+type txAggregate struct {
+	Count int64
+	Total float64
+}
+
+func (s *transactionService) aggregateTransactions(userID uint, start, end time.Time, f txFilter) (txAggregate, error) {
+	var agg txAggregate
+	err := s.filteredTxQuery(userID, start, end, f).
+		Select("COUNT(*) AS count, COALESCE(SUM(transactions.amount), 0) AS total").
+		Scan(&agg).Error
+	if err != nil {
+		return agg, fmt.Errorf("failed to aggregate transactions: %w", err)
+	}
+	return agg, nil
+}
+
+// topCategory returns the category with the largest total under f, or
+// ("", 0) when there is nothing.
+func (s *transactionService) topCategory(userID uint, start, end time.Time, f txFilter) (string, float64, error) {
+	var rows []struct {
+		Name  string
+		Total float64
+	}
+	err := s.filteredTxQuery(userID, start, end, f).
+		Select("MAX(categories.name) AS name, COALESCE(SUM(transactions.amount), 0) AS total").
+		Where("categories.name IS NOT NULL AND categories.name <> ''").
+		Group("LOWER(categories.name)").
+		Order("total DESC").
+		Limit(1).
+		Scan(&rows).Error
+	if err != nil {
+		return "", 0, fmt.Errorf("failed to query top category: %w", err)
+	}
+	if len(rows) == 0 || rows[0].Total <= 0 {
+		return "", 0, nil
+	}
+	return rows[0].Name, rows[0].Total, nil
+}
+
+// extremeTransaction returns the largest (largest=true) or smallest matching
+// transaction, or nil when there is none.
+func (s *transactionService) extremeTransaction(userID uint, start, end time.Time, f txFilter, largest bool) (*models.TransactionListItem, error) {
+	order := "transactions.amount ASC, transactions.created_at ASC, transactions.id ASC"
+	if largest {
+		order = "transactions.amount DESC, transactions.created_at ASC, transactions.id ASC"
+	}
+	items := make([]models.TransactionListItem, 0, 1)
+	err := s.filteredTxQuery(userID, start, end, f).
+		Select(historySelect).
+		Order(order).
+		Limit(1).
+		Scan(&items).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query extreme transaction: %w", err)
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	return &items[0], nil
+}
+
+// resolveQueryFilters validates the wallet/category filters of a query and
+// returns canonical names. A non-empty message means the filter names
+// something the user does not have (already worded for the user).
+func (s *transactionService) resolveQueryFilters(userID uint, query *models.FinanceQuery) (walletName, categoryName, message string, err error) {
+	if name := sanitizeDisplayName(query.Wallet); name != "" {
+		wallet, findErr := s.walletRepo.FindByName(name, userID)
+		if findErr != nil {
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				msg, msgErr := s.walletNotFoundMessage(userID, name)
+				return "", "", msg, msgErr
+			}
+			return "", "", "", fmt.Errorf("failed to find wallet: %w", findErr)
+		}
+		walletName = wallet.Name
+	}
+	if name := sanitizeDisplayName(query.Category); name != "" {
+		categories, findErr := s.findCategoriesByName(userID, name)
+		if findErr != nil {
+			return "", "", "", findErr
+		}
+		if len(categories) == 0 {
+			msg, msgErr := s.categoryNotFoundMessage(userID, name)
+			return "", "", msg, msgErr
+		}
+		categoryName = categories[0].Name
+	}
+	return walletName, categoryName, "", nil
+}
+
+// queryPeriodAndFilter resolves period + filters for the period query kinds.
+// A non-empty message is a user-facing answer (invalid period, unknown
+// wallet/category); success=false only for an invalid period.
+func (s *transactionService) queryPeriodAndFilter(userID uint, query *models.FinanceQuery, defaultType string) (periodInfo, txFilter, string, bool, error) {
+	info, ok := parsePeriod(query.Period, query.Date, time.Now())
+	if !ok {
+		return periodInfo{}, txFilter{}, "Periode yang diminta tidak saya kenali. Coba sebut misalnya 'hari ini', 'kemarin', 'minggu ini', 'bulan lalu', atau bulan/tanggal tertentu seperti 'November 2026'.", false, nil
+	}
+	walletName, categoryName, message, err := s.resolveQueryFilters(userID, query)
+	if err != nil || message != "" {
+		return info, txFilter{}, message, true, err
+	}
+	txType := strings.ToLower(strings.TrimSpace(query.Type))
+	if txType == "" {
+		txType = defaultType
+	}
+	return info, txFilter{
+		txType:           txType,
+		wallet:           walletName,
+		category:         categoryName,
+		excludeTransfers: excludeTransfers(query, categoryName),
+	}, "", true, nil
+}
+
+const maxListRows = 20
+
+func (s *transactionService) transactionListMessage(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	info, f, message, success, err := s.queryPeriodAndFilter(userID, query, "")
+	if err != nil || message != "" {
+		return message, success, err
+	}
+
+	agg, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	word := "transaksi"
+	if f.txType != "" {
+		word = typeWord(f.txType)
+	}
+	if agg.Count == 0 {
+		return fmt.Sprintf("Belum ada %s tercatat %s%s (%s).", word, info.label, f.describe(), transferNote(f.excludeTransfers)), true, nil
+	}
+
+	items := make([]models.TransactionListItem, 0, maxListRows)
+	if err := s.filteredTxQuery(userID, info.start, info.end, f).
+		Select(historySelect).
+		Order("transactions.created_at ASC, transactions.id ASC").
+		Limit(maxListRows).
+		Scan(&items).Error; err != nil {
+		return "", false, fmt.Errorf("failed to list transactions: %w", err)
+	}
+
+	multiDay := info.end.Sub(info.start) > 24*time.Hour
+	lines := []string{fmt.Sprintf("Rincian %s %s%s (%s):", word, info.label, f.describe(), transferNote(f.excludeTransfers))}
+	for i, item := range items {
+		line := fmt.Sprintf("%d. %s · %s · %s", i+1, transactionLabel(item), item.WalletName, formatSignedRupiah(item.Amount, item.Type))
+		if multiDay {
+			local := item.CreatedAt.In(jakartaLocation)
+			line = fmt.Sprintf("%d. %d %s · %s · %s · %s", i+1, local.Day(), indonesianMonthsShort[local.Month()-1],
+				transactionLabel(item), item.WalletName, formatSignedRupiah(item.Amount, item.Type))
+		}
+		lines = append(lines, line)
+	}
+	if remaining := agg.Count - int64(len(items)); remaining > 0 {
+		lines = append(lines, fmt.Sprintf("…dan %d transaksi lainnya. Lihat lengkapnya di halaman History.", remaining))
+	}
+
+	if f.txType != "" {
+		lines = append(lines, fmt.Sprintf("Total %s %s: %s dari %d transaksi (%s).",
+			word, info.label, formatRupiah(agg.Total), agg.Count, transferNote(f.excludeTransfers)))
+	} else {
+		// Both types listed: report each total separately, never a mixed sum.
+		for _, txType := range []string{string(models.TransactionTypeExpense), string(models.TransactionTypeIncome)} {
+			typed := f
+			typed.txType = txType
+			typedAgg, err := s.aggregateTransactions(userID, info.start, info.end, typed)
+			if err != nil {
+				return "", false, err
+			}
+			if typedAgg.Count > 0 {
+				lines = append(lines, fmt.Sprintf("Total %s %s: %s dari %d transaksi (%s).",
+					typeWord(txType), info.label, formatRupiah(typedAgg.Total), typedAgg.Count, transferNote(f.excludeTransfers)))
+			}
+		}
+	}
+	return strings.Join(lines, "\n"), true, nil
+}
+
+func describeExtreme(item *models.TransactionListItem) string {
+	return fmt.Sprintf("%s · %s · %s · %s",
+		transactionLabel(*item), item.WalletName, formatTxDate(item.CreatedAt), formatRupiah(item.Amount))
+}
+
+func (s *transactionService) periodSummaryMessage(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	info, f, message, success, err := s.queryPeriodAndFilter(userID, query, string(models.TransactionTypeExpense))
+	if err != nil || message != "" {
+		return message, success, err
+	}
+	word := typeWord(f.txType)
+	agg, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	if agg.Count == 0 {
+		return fmt.Sprintf("Belum ada %s tercatat %s%s (%s), jadi belum ada ringkasannya.", word, info.label, f.describe(), transferNote(f.excludeTransfers)), true, nil
+	}
+
+	lines := []string{
+		fmt.Sprintf("Ringkasan %s %s%s (%s):", word, info.label, f.describe(), transferNote(f.excludeTransfers)),
+		fmt.Sprintf("- Total: %s dari %d transaksi", formatRupiah(agg.Total), agg.Count),
+		fmt.Sprintf("- Rata-rata per transaksi: %s", formatRupiah(agg.Total/float64(agg.Count))),
+	}
+	if name, total, err := s.topCategory(userID, info.start, info.end, f); err != nil {
+		return "", false, err
+	} else if name != "" {
+		lines = append(lines, fmt.Sprintf("- Kategori %s terbesar: %s sebesar %s", word, name, formatRupiah(total)))
+	}
+	largest, err := s.extremeTransaction(userID, info.start, info.end, f, true)
+	if err != nil {
+		return "", false, err
+	}
+	smallest, err := s.extremeTransaction(userID, info.start, info.end, f, false)
+	if err != nil {
+		return "", false, err
+	}
+	if largest != nil {
+		lines = append(lines, "- Transaksi terbesar: "+describeExtreme(largest))
+	}
+	if smallest != nil && agg.Count > 1 {
+		lines = append(lines, "- Transaksi terkecil: "+describeExtreme(smallest))
+	}
+	return strings.Join(lines, "\n"), true, nil
+}
+
+func (s *transactionService) extremesMessage(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	info, f, message, success, err := s.queryPeriodAndFilter(userID, query, string(models.TransactionTypeExpense))
+	if err != nil || message != "" {
+		return message, success, err
+	}
+	word := typeWord(f.txType)
+	agg, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	if agg.Count == 0 {
+		return fmt.Sprintf("Belum ada %s tercatat %s%s (%s), jadi belum ada yang terbesar/terkecil.", word, info.label, f.describe(), transferNote(f.excludeTransfers)), true, nil
+	}
+	largest, err := s.extremeTransaction(userID, info.start, info.end, f, true)
+	if err != nil {
+		return "", false, err
+	}
+	if agg.Count == 1 {
+		return fmt.Sprintf("Baru ada 1 %s %s%s, jadi terbesar dan terkecilnya sama: %s (%s).",
+			word, info.label, f.describe(), describeExtreme(largest), transferNote(f.excludeTransfers)), true, nil
+	}
+	smallest, err := s.extremeTransaction(userID, info.start, info.end, f, false)
+	if err != nil {
+		return "", false, err
+	}
+	capitalised := strings.ToUpper(word[:1]) + word[1:]
+	return fmt.Sprintf("%s terbesar %s%s: %s\n%s terkecil %s%s: %s\n(%s.)",
+		capitalised, info.label, f.describe(), describeExtreme(largest),
+		capitalised, info.label, f.describe(), describeExtreme(smallest),
+		strings.ToUpper(transferNote(f.excludeTransfers)[:1])+transferNote(f.excludeTransfers)[1:]), true, nil
+}
+
+func (s *transactionService) incomeVsExpenseMessage(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	info, f, message, success, err := s.queryPeriodAndFilter(userID, query, "")
+	if err != nil || message != "" {
+		return message, success, err
+	}
+	f.txType = string(models.TransactionTypeIncome)
+	income, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	f.txType = string(models.TransactionTypeExpense)
+	expense, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	diff := income.Total - expense.Total
+	diffLine := fmt.Sprintf("- Selisih: %s (seimbang)", formatRupiah(0))
+	if diff > 0 {
+		diffLine = fmt.Sprintf("- Selisih: surplus %s", formatRupiah(diff))
+	} else if diff < 0 {
+		diffLine = fmt.Sprintf("- Selisih: defisit %s", formatRupiah(-diff))
+	}
+	return strings.Join([]string{
+		fmt.Sprintf("Pemasukan vs pengeluaran %s%s (%s):", info.label, f.describe(), transferNote(f.excludeTransfers)),
+		fmt.Sprintf("- Pemasukan: %s dari %d transaksi", formatRupiah(income.Total), income.Count),
+		fmt.Sprintf("- Pengeluaran: %s dari %d transaksi", formatRupiah(expense.Total), expense.Count),
+		diffLine,
+	}, "\n"), true, nil
+}
+
+func (s *transactionService) comparePeriodsMessage(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	info, f, message, success, err := s.queryPeriodAndFilter(userID, query, string(models.TransactionTypeExpense))
+	if err != nil || message != "" {
+		return message, success, err
+	}
+	word := typeWord(f.txType)
+	current, err := s.aggregateTransactions(userID, info.start, info.end, f)
+	if err != nil {
+		return "", false, err
+	}
+	previous, err := s.aggregateTransactions(userID, info.prevStart, info.prevEnd, f)
+	if err != nil {
+		return "", false, err
+	}
+	capitalised := strings.ToUpper(word[:1]) + word[1:]
+	base := fmt.Sprintf("%s %s%s sebesar %s, sedangkan %s sebesar %s (%s).",
+		capitalised, info.label, f.describe(), formatRupiah(current.Total),
+		info.prevLabel, formatRupiah(previous.Total), transferNote(f.excludeTransfers))
+	diff := current.Total - previous.Total
+	switch {
+	case diff == 0:
+		return base + " Jadi sama besar, tidak ada selisih.", true, nil
+	case previous.Total == 0:
+		return base + fmt.Sprintf(" Periode sebelumnya belum ada %s tercatat, jadi selisihnya %s.", word, formatRupiah(math.Abs(diff))), true, nil
+	default:
+		direction, change := "lebih besar", "naik"
+		if diff < 0 {
+			direction, change = "lebih kecil", "turun"
+		}
+		pct := strings.Replace(fmt.Sprintf("%.1f", math.Abs(diff)/previous.Total*100), ".", ",", 1)
+		return base + fmt.Sprintf(" Selisihnya %s %s (%s %s%%).", formatRupiah(math.Abs(diff)), direction, change, pct), true, nil
+	}
+}
+
+// walletArithmeticMessage answers sum/difference/largest/smallest over the
+// user's wallets. Pure over the loaded wallets so it is unit-testable; an
+// unknown wallet name is reported with the available names, never guessed.
+func walletArithmeticMessage(wallets []models.Wallet, names []string, operation string) string {
+	available := make([]string, 0, len(wallets))
+	byName := make(map[string]models.Wallet, len(wallets))
+	for _, wallet := range wallets {
+		available = append(available, wallet.Name)
+		key := strings.ToLower(strings.TrimSpace(wallet.Name))
+		if _, exists := byName[key]; !exists {
+			byName[key] = wallet
+		}
+	}
+	available = dedupeNames(available)
+
+	cleaned := make([]string, 0, len(names))
+	for _, name := range names {
+		if name = sanitizeDisplayName(name); name != "" {
+			cleaned = append(cleaned, name)
+		}
+	}
+	cleaned = dedupeNames(cleaned)
+
+	resolve := func() ([]models.Wallet, string) {
+		resolved := make([]models.Wallet, 0, len(cleaned))
+		for _, name := range cleaned {
+			wallet, ok := byName[strings.ToLower(name)]
+			if !ok {
+				if len(available) == 0 {
+					return nil, fmt.Sprintf("Wallet %q tidak ditemukan. Kamu belum punya wallet; buat dulu misalnya dengan menulis 'Buat wallet %s 0'.", name, name)
+				}
+				return nil, fmt.Sprintf("Wallet %q tidak ditemukan. Wallet kamu: %s.", name, joinNamesOrNone(available))
+			}
+			resolved = append(resolved, wallet)
+		}
+		return resolved, ""
+	}
+
+	switch operation {
+	case "largest", "smallest":
+		pool := wallets
+		if len(cleaned) > 0 {
+			resolved, message := resolve()
+			if message != "" {
+				return message
+			}
+			pool = resolved
+		}
+		if len(pool) == 0 {
+			return "Kamu belum punya wallet. Buat dulu misalnya dengan menulis 'Buat wallet GoPay 0'."
+		}
+		best := pool[0]
+		for _, wallet := range pool[1:] {
+			if (operation == "largest" && wallet.Balance > best.Balance) ||
+				(operation == "smallest" && wallet.Balance < best.Balance) {
+				best = wallet
+			}
+		}
+		var tied []string
+		for _, wallet := range pool {
+			if wallet.Balance == best.Balance {
+				tied = append(tied, wallet.Name)
+			}
+		}
+		word := "terbesar"
+		if operation == "smallest" {
+			word = "terkecil"
+		}
+		if len(tied) > 1 {
+			return fmt.Sprintf("Wallet dengan saldo %s ada %d yang sama besar: %s, masing-masing %s.",
+				word, len(tied), strings.Join(tied, ", "), formatRupiah(best.Balance))
+		}
+		return fmt.Sprintf("Wallet dengan saldo %s adalah %s sebesar %s.", word, best.Name, formatRupiah(best.Balance))
+
+	case "difference":
+		if len(cleaned) != 2 {
+			return fmt.Sprintf("Sebutkan dua wallet yang mau dibandingkan selisihnya, misalnya 'selisih saldo BCA dan GoPay berapa?'. Wallet kamu: %s.", joinNamesOrNone(available))
+		}
+		resolved, message := resolve()
+		if message != "" {
+			return message
+		}
+		a, b := resolved[0], resolved[1]
+		if a.Balance == b.Balance {
+			return fmt.Sprintf("Saldo %s dan %s sama besar, masing-masing %s, jadi selisihnya Rp 0.",
+				a.Name, b.Name, formatRupiah(a.Balance))
+		}
+		bigger, smaller := a, b
+		if b.Balance > a.Balance {
+			bigger, smaller = b, a
+		}
+		return fmt.Sprintf("Selisih saldo %s (%s) dan %s (%s) adalah %s. Saldo %s lebih besar %s dari %s.",
+			a.Name, formatRupiah(a.Balance), b.Name, formatRupiah(b.Balance),
+			formatRupiah(bigger.Balance-smaller.Balance), bigger.Name,
+			formatRupiah(bigger.Balance-smaller.Balance), smaller.Name)
+
+	default: // sum
+		if len(cleaned) == 0 {
+			return fmt.Sprintf("Wallet mana saja yang mau dijumlahkan saldonya? Wallet kamu: %s.", joinNamesOrNone(available))
+		}
+		resolved, message := resolve()
+		if message != "" {
+			return message
+		}
+		lines := make([]string, 0, len(resolved)+1)
+		var total float64
+		names := make([]string, 0, len(resolved))
+		for _, wallet := range resolved {
+			lines = append(lines, fmt.Sprintf("- %s: %s", wallet.Name, formatRupiah(wallet.Balance)))
+			names = append(names, wallet.Name)
+			total += wallet.Balance
+		}
+		lines = append(lines, fmt.Sprintf("Total saldo %s = %s.", strings.Join(names, " + "), formatRupiah(total)))
+		return strings.Join(lines, "\n")
+	}
+}
+
+func (s *transactionService) walletArithmetic(userID uint, query *models.FinanceQuery) (string, bool, error) {
+	wallets, err := s.walletRepo.FindAll(userID)
+	if err != nil {
+		return "", false, err
+	}
+	names := query.Wallets
+	if len(names) == 0 && strings.TrimSpace(query.Wallet) != "" {
+		names = []string{query.Wallet}
+	}
+	operation := strings.ToLower(strings.TrimSpace(query.Operation))
+	return walletArithmeticMessage(wallets, names, operation), true, nil
+}
+
 // handleFinanceQuery answers a query_finance intent from the database. The
 // returned message is composed here from real data; the AI never supplies
-// figures. success is false only for an unrecognised query kind.
+// figures. success is false only for an unrecognised/invalid query.
 func (s *transactionService) handleFinanceQuery(userID uint, query *models.FinanceQuery) (message string, success bool, err error) {
-	if query == nil {
-		return "Maaf, saya belum bisa menjawab pertanyaan itu. Coba tanya misalnya 'saldo GoPay berapa?' atau 'pengeluaran bulan ini berapa?', atau kirim /help.", false, nil
+	if !validateFinanceQuery(query) {
+		return "Maaf, saya belum bisa menjawab pertanyaan itu. Coba tanya misalnya 'saldo GoPay berapa?', 'pengeluaran hari ini apa aja?', atau kirim /help.", false, nil
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(query.Kind))
@@ -334,7 +992,14 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 
 	switch kind {
 	case "wallet_balance":
-		name := strings.TrimSpace(query.Wallet)
+		// Several wallets named: that is a sum, answer it as arithmetic.
+		if len(query.Wallets) > 1 {
+			return s.walletArithmetic(userID, query)
+		}
+		name := sanitizeDisplayName(query.Wallet)
+		if name == "" && len(query.Wallets) == 1 {
+			name = sanitizeDisplayName(query.Wallets[0])
+		}
 		if name == "" {
 			msg, err := s.listWalletsMessage(userID)
 			return msg, true, err
@@ -350,6 +1015,9 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 		return fmt.Sprintf("Saldo %s kamu sekarang %s.", wallet.Name, formatRupiah(wallet.Balance)), true, nil
 
 	case "total_balance":
+		if len(query.Wallets) > 0 {
+			return s.walletArithmetic(userID, query)
+		}
 		wallets, err := s.walletRepo.FindAll(userID)
 		if err != nil {
 			return "", false, err
@@ -395,23 +1063,33 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 	case "monthly_income", "monthly_expense", "today_expense":
 		period := query.Period
 		txType := string(models.TransactionTypeExpense)
-		word := "pengeluaran"
 		if kind == "monthly_income" {
 			txType = string(models.TransactionTypeIncome)
-			word = "pemasukan"
 		}
-		if kind == "today_expense" {
+		if kind == "today_expense" && strings.TrimSpace(period) == "" && strings.TrimSpace(query.Date) == "" {
 			period = "today"
 		}
-		start, end, label := periodRange(period, now)
-		total, err := s.sumTransactionsByType(userID, txType, start, end)
+		info, ok := parsePeriod(period, query.Date, now)
+		if !ok {
+			return "Periode yang diminta tidak saya kenali. Coba sebut misalnya 'hari ini', 'kemarin', 'minggu ini', 'bulan lalu', atau bulan/tanggal tertentu seperti 'November 2026'.", false, nil
+		}
+		walletName, categoryName, msg, err := s.resolveQueryFilters(userID, query)
 		if err != nil {
 			return "", false, err
 		}
-		return fmt.Sprintf("Total %s %s sebesar %s.", word, label, formatRupiah(total)), true, nil
+		if msg != "" {
+			return msg, true, nil
+		}
+		f := txFilter{txType: txType, wallet: walletName, category: categoryName, excludeTransfers: excludeTransfers(query, categoryName)}
+		agg, err := s.aggregateTransactions(userID, info.start, info.end, f)
+		if err != nil {
+			return "", false, err
+		}
+		return fmt.Sprintf("Total %s %s%s sebesar %s dari %d transaksi (%s).",
+			typeWord(txType), info.label, f.describe(), formatRupiah(agg.Total), agg.Count, transferNote(f.excludeTransfers)), true, nil
 
 	case "category_expense", "budget_remaining":
-		name := strings.TrimSpace(query.Category)
+		name := sanitizeDisplayName(query.Category)
 		if name == "" {
 			names, err := s.availableCategoryNames(userID)
 			if err != nil {
@@ -428,13 +1106,17 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 			return msg, true, msgErr
 		}
 		canonicalName := categories[0].Name
-		start, end, label := periodRange(query.Period, now)
-		spent, err := s.sumCategoryExpense(userID, canonicalName, start, end)
+		info, ok := parsePeriod(query.Period, query.Date, now)
+		if !ok {
+			return "Periode yang diminta tidak saya kenali. Coba sebut misalnya 'hari ini', 'kemarin', 'minggu ini', 'bulan lalu', atau bulan/tanggal tertentu seperti 'November 2026'.", false, nil
+		}
+		excluded := excludeTransfers(query, canonicalName)
+		spent, err := s.sumCategoryExpense(userID, canonicalName, info.start, info.end, excluded)
 		if err != nil {
 			return "", false, err
 		}
 		if kind == "category_expense" {
-			return fmt.Sprintf("Total pengeluaran kategori %s %s sebesar %s.", canonicalName, label, formatRupiah(spent)), true, nil
+			return fmt.Sprintf("Total pengeluaran kategori %s %s sebesar %s (%s).", canonicalName, info.label, formatRupiah(spent), transferNote(excluded)), true, nil
 		}
 
 		var budget float64
@@ -444,40 +1126,31 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 			}
 		}
 		if budget <= 0 {
-			return fmt.Sprintf("Kategori %s belum punya batas budget, jadi sisa budgetnya belum bisa dihitung. Pengeluaran %s %s sebesar %s.",
-				canonicalName, canonicalName, label, formatRupiah(spent)), true, nil
+			return fmt.Sprintf("Kategori %s belum punya batas budget, jadi sisa budgetnya belum bisa dihitung. Pengeluaran %s %s sebesar %s (%s).",
+				canonicalName, canonicalName, info.label, formatRupiah(spent), transferNote(excluded)), true, nil
 		}
 		remaining := budget - spent
 		if remaining < 0 {
-			return fmt.Sprintf("Budget %s %s sudah lewat %s dari batas %s (pengeluaran %s).",
-				canonicalName, label, formatRupiah(-remaining), formatRupiah(budget), formatRupiah(spent)), true, nil
+			return fmt.Sprintf("Budget %s %s sudah lewat %s dari batas %s (pengeluaran %s, %s).",
+				canonicalName, info.label, formatRupiah(-remaining), formatRupiah(budget), formatRupiah(spent), transferNote(excluded)), true, nil
 		}
-		return fmt.Sprintf("Sisa budget %s %s %s dari batas %s (sudah terpakai %s).",
-			canonicalName, label, formatRupiah(remaining), formatRupiah(budget), formatRupiah(spent)), true, nil
+		return fmt.Sprintf("Sisa budget %s %s %s dari batas %s (sudah terpakai %s, %s).",
+			canonicalName, info.label, formatRupiah(remaining), formatRupiah(budget), formatRupiah(spent), transferNote(excluded)), true, nil
 
 	case "top_expense_category":
-		start, end, label := periodRange(query.Period, now)
-		var rows []struct {
-			Name  string
-			Total float64
+		info, f, msg, success, err := s.queryPeriodAndFilter(userID, query, string(models.TransactionTypeExpense))
+		if err != nil || msg != "" {
+			return msg, success, err
 		}
-		err := s.db.Table("transactions").
-			Select("MAX(categories.name) AS name, COALESCE(SUM(transactions.amount), 0) AS total").
-			Joins("JOIN wallets ON wallets.id = transactions.wallet_id").
-			Joins("JOIN categories ON categories.id = transactions.category_id").
-			Where("wallets.user_id = ? AND transactions.type = ? AND transactions.created_at >= ? AND transactions.created_at < ?",
-				userID, string(models.TransactionTypeExpense), start, end).
-			Group("LOWER(categories.name)").
-			Order("total DESC").
-			Limit(1).
-			Scan(&rows).Error
+		f.txType = string(models.TransactionTypeExpense)
+		name, total, err := s.topCategory(userID, info.start, info.end, f)
 		if err != nil {
-			return "", false, fmt.Errorf("failed to query top expense category: %w", err)
+			return "", false, err
 		}
-		if len(rows) == 0 || rows[0].Total <= 0 {
-			return fmt.Sprintf("Belum ada pengeluaran tercatat %s, jadi belum ada kategori pengeluaran terbesar.", label), true, nil
+		if name == "" {
+			return fmt.Sprintf("Belum ada pengeluaran tercatat %s%s (%s), jadi belum ada kategori pengeluaran terbesar.", info.label, f.describe(), transferNote(f.excludeTransfers)), true, nil
 		}
-		return fmt.Sprintf("Kategori pengeluaran terbesar %s adalah %s sebesar %s.", label, rows[0].Name, formatRupiah(rows[0].Total)), true, nil
+		return fmt.Sprintf("Kategori pengeluaran terbesar %s%s adalah %s sebesar %s (%s).", info.label, f.describe(), name, formatRupiah(total), transferNote(f.excludeTransfers)), true, nil
 
 	case "recent_transactions":
 		items, err := s.recentTransactions(userID, clampRecentLimit(query.Limit))
@@ -494,8 +1167,21 @@ func (s *transactionService) handleFinanceQuery(userID uint, query *models.Finan
 		}
 		return strings.Join(lines, "\n"), true, nil
 
+	case "transaction_list":
+		return s.transactionListMessage(userID, query)
+	case "period_summary":
+		return s.periodSummaryMessage(userID, query)
+	case "extremes":
+		return s.extremesMessage(userID, query)
+	case "wallet_arithmetic":
+		return s.walletArithmetic(userID, query)
+	case "income_vs_expense":
+		return s.incomeVsExpenseMessage(userID, query)
+	case "compare_periods":
+		return s.comparePeriodsMessage(userID, query)
+
 	default:
-		return "Maaf, saya belum bisa menjawab pertanyaan itu. Coba tanya misalnya 'saldo GoPay berapa?' atau 'pengeluaran bulan ini berapa?', atau kirim /help.", false, nil
+		return "Maaf, saya belum bisa menjawab pertanyaan itu. Coba tanya misalnya 'saldo GoPay berapa?', 'pengeluaran hari ini apa aja?', atau kirim /help.", false, nil
 	}
 }
 

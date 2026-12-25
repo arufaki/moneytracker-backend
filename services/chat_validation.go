@@ -2,6 +2,7 @@ package services
 
 import (
 	"math"
+	"money-tracker-ai/models"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -85,4 +86,38 @@ func explicitCancel(userMessage string) bool {
 		}
 	}
 	return false
+}
+
+const (
+	// maxChatHistoryItems / maxChatHistoryRunes bound the conversation
+	// history the client may send for follow-up classification.
+	maxChatHistoryItems = 10
+	maxChatHistoryRunes = 500
+)
+
+// sanitizeChatHistory bounds client-supplied conversation history before it
+// reaches the classification prompt: only the last 10 items, roles
+// whitelisted to user/assistant, content truncated to 500 runes, empty items
+// dropped. History is context only; it never authorises a mutation (the
+// explicit-delete/cancel checks look at the latest message alone).
+func sanitizeChatHistory(history []models.ChatHistoryItem) []models.ChatHistoryItem {
+	cleaned := make([]models.ChatHistoryItem, 0, len(history))
+	for _, item := range history {
+		role := strings.ToLower(strings.TrimSpace(item.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		cleaned = append(cleaned, models.ChatHistoryItem{
+			Role:    role,
+			Content: truncateRunes(content, maxChatHistoryRunes),
+		})
+	}
+	if len(cleaned) > maxChatHistoryItems {
+		cleaned = cleaned[len(cleaned)-maxChatHistoryItems:]
+	}
+	return cleaned
 }
