@@ -247,7 +247,7 @@ func (s *transactionService) cancelLatestTransaction(userID uint) (*models.Cance
 }
 
 // transactionLabel renders "Beli bakso (Makanan)" from description/category.
-func transactionLabel(item models.TransactionListItem) string {
+func transactionLabel(item models.TransactionListItem, lang string) string {
 	label := strings.TrimSpace(item.Description)
 	category := strings.TrimSpace(item.CategoryName)
 	if label == "" {
@@ -255,9 +255,9 @@ func transactionLabel(item models.TransactionListItem) string {
 	}
 	if label == "" {
 		if item.Type == string(models.TransactionTypeIncome) {
-			return "Pemasukan"
+			return text(lang, "Pemasukan", "Income")
 		}
-		return "Pengeluaran"
+		return text(lang, "Pengeluaran", "Expense")
 	}
 	if category != "" && !strings.EqualFold(label, category) {
 		return fmt.Sprintf("%s (%s)", label, category)
@@ -267,7 +267,7 @@ func transactionLabel(item models.TransactionListItem) string {
 
 // cancelSuccessMessage describes what was cancelled and the resulting
 // wallet balance(s) for the chat reply.
-func cancelSuccessMessage(result *models.CancelTransactionResult) string {
+func cancelSuccessMessage(result *models.CancelTransactionResult, p displayPrefs) string {
 	balanceByWalletID := make(map[uint]float64, len(result.Wallets))
 	for _, wallet := range result.Wallets {
 		balanceByWalletID[wallet.ID] = wallet.Balance
@@ -286,14 +286,16 @@ func cancelSuccessMessage(result *models.CancelTransactionResult) string {
 		if word == "" {
 			word = "Transfer"
 		}
-		return fmt.Sprintf("%s sebesar %s dari %s ke %s dibatalkan. Saldo %s sekarang %s, saldo %s sekarang %s.",
-			word, formatRupiah(source.Amount), source.WalletName, destination.WalletName,
-			source.WalletName, formatRupiah(balanceByWalletID[source.WalletID]),
-			destination.WalletName, formatRupiah(balanceByWalletID[destination.WalletID]))
+		return p.f("%s sebesar %s dari %s ke %s dibatalkan. Saldo %s sekarang %s, saldo %s sekarang %s.",
+			"The %s of %s from %s to %s has been cancelled. %s balance is now %s, %s balance is now %s.",
+			word, p.money(source.Amount), source.WalletName, destination.WalletName,
+			source.WalletName, p.money(balanceByWalletID[source.WalletID]),
+			destination.WalletName, p.money(balanceByWalletID[destination.WalletID]))
 	}
 
 	item := result.Cancelled[0]
-	return fmt.Sprintf("Transaksi terakhir dibatalkan: %s · %s · %s. Saldo %s sekarang %s.",
-		transactionLabel(item), item.WalletName, formatSignedRupiah(item.Amount, item.Type),
-		item.WalletName, formatRupiah(balanceByWalletID[item.WalletID]))
+	return p.f("Transaksi terakhir dibatalkan: %s · %s · %s. Saldo %s sekarang %s.",
+		"Last transaction cancelled: %s · %s · %s. %s balance is now %s.",
+		transactionLabel(item, p.lang), item.WalletName, p.signedMoney(item.Amount, item.Type),
+		item.WalletName, p.money(balanceByWalletID[item.WalletID]))
 }

@@ -218,7 +218,7 @@ func TestWalletArithmetic(t *testing.T) {
 		{[]string{"BCA"}, "difference", []string{"Sebutkan dua wallet"}},
 	}
 	for _, tc := range cases {
-		msg := walletArithmeticMessage(wallets, tc.names, tc.operation)
+		msg := walletArithmeticMessage(wallets, tc.names, tc.operation, defaultPrefs)
 		for _, want := range tc.wants {
 			if !strings.Contains(msg, want) {
 				t.Errorf("arithmetic %v/%s missing %q:\n%s", tc.names, tc.operation, want, msg)
@@ -291,7 +291,7 @@ func TestValidateFinanceQueryAndPeriod(t *testing.T) {
 
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, jakartaLocation)
 	for _, period := range []string{"2026-13", "2026-00", "2026-02-30", "2026/11", "20-12-2026", "next_year", "'; DROP TABLE transactions; --", "1999-12", "2101-01"} {
-		if _, ok := parsePeriod(period, "", now); ok {
+		if _, ok := parsePeriod(period, "", now, "id"); ok {
 			t.Errorf("parsePeriod(%q) accepted, want rejected", period)
 		}
 	}
@@ -301,13 +301,13 @@ func TestValidateFinanceQueryAndPeriod(t *testing.T) {
 		"2026-11": "November 2026", "2026-12-20": "20 Desember 2026",
 	}
 	for period, wantLabel := range good {
-		info, ok := parsePeriod(period, "", now)
+		info, ok := parsePeriod(period, "", now, "id")
 		if !ok || info.label != wantLabel {
 			t.Errorf("parsePeriod(%q) = %q, %v; want %q", period, info.label, ok, wantLabel)
 		}
 	}
 	// 25 Dec 2026 is a Friday; this_week is Mon 21 – Sun 27 Dec.
-	info, ok := parsePeriod("this_week", "", now)
+	info, ok := parsePeriod("this_week", "", now, "id")
 	if !ok || info.label != "minggu ini (21 Des – 27 Des 2026)" {
 		t.Errorf("this_week label = %q, ok=%v", info.label, ok)
 	}

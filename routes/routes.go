@@ -18,6 +18,7 @@ type RouterConfig struct {
 	AnalyticsController   *controllers.AnalyticsController
 	TransactionController *controllers.TransactionController
 	ProfileController     *controllers.ProfileController
+	CurrencyController    *controllers.CurrencyController
 }
 
 func SetupRoutes(r *gin.Engine, cfg RouterConfig) {
@@ -80,6 +81,10 @@ func SetupRoutes(r *gin.Engine, cfg RouterConfig) {
 		// and E2E retries, but caps storage/egress abuse per account.
 		api.POST("/profile/avatar", middleware.UserRateLimiter(10, 10*time.Minute), cfg.ProfileController.UploadAvatar)
 		api.DELETE("/profile/avatar", cfg.ProfileController.DeleteAvatar)
+
+		// Display-currency rate (IDR -> ?to=USD), cached server-side;
+		// per-user limit caps upstream abuse on cold caches.
+		api.GET("/currency/rate", middleware.UserRateLimiter(60, time.Minute), cfg.CurrencyController.GetRate)
 
 		// Transaction history routes
 		api.GET("/transactions", cfg.TransactionController.ListTransactions)

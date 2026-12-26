@@ -95,3 +95,45 @@ func TestShouldRunMigrationMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureCurrencyAndLanguageColumnsRunIdempotentDDL(t *testing.T) {
+	cases := []struct {
+		name string
+		ddl  string
+		want []string
+	}{
+		{"currency", currencyColumnDDL, []string{
+			"ALTER TABLE users ADD COLUMN IF NOT EXISTS currency",
+			"varchar(3) NOT NULL DEFAULT 'IDR'",
+		}},
+		{"language", languageColumnDDL, []string{
+			"ALTER TABLE users ADD COLUMN IF NOT EXISTS language",
+			"varchar(2) NOT NULL DEFAULT 'id'",
+		}},
+	}
+	for _, tc := range cases {
+		var got string
+		calls := 0
+		err := ensureColumn(func(query string) error {
+			got = query
+			calls++
+			return nil
+		}, tc.ddl, "users."+tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 {
+			t.Fatalf("%s: exec dipanggil %d kali, mau 1", tc.name, calls)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s DDL %q tidak mengandung %q", tc.name, got, want)
+			}
+		}
+	}
+
+	boom := errors.New("permission denied")
+	if err := ensureColumn(func(string) error { return boom }, currencyColumnDDL, "users.currency"); !errors.Is(err, boom) {
+		t.Fatalf("err=%v, mau membungkus %v", err, boom)
+	}
+}

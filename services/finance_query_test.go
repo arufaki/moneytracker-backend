@@ -20,8 +20,8 @@ func TestFormatRupiah(t *testing.T) {
 		{1500000, "Rp 1.500.000"},
 		{123456789, "Rp 123.456.789"},
 		{-25000, "-Rp 25.000"},
-		{1500.50, "Rp 1.500,50"},
-		{99.9, "Rp 99,90"},
+		{1500.50, "Rp 1.501"}, // IDR 0 desimal: dibulatkan
+		{99.9, "Rp 100"},
 	}
 	for _, tc := range cases {
 		if got := formatRupiah(tc.amount); got != tc.want {
@@ -182,7 +182,7 @@ func TestCancelSuccessMessage(t *testing.T) {
 			Amount: 30000, Type: "expense", Description: "Beli bakso",
 		}},
 	}
-	msg := cancelSuccessMessage(single)
+	msg := cancelSuccessMessage(single, defaultPrefs)
 	for _, want := range []string{"Beli bakso (Makanan)", "-Rp 30.000", "Saldo GoPay sekarang Rp 100.000"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("single cancel message missing %q: %s", want, msg)
@@ -200,7 +200,7 @@ func TestCancelSuccessMessage(t *testing.T) {
 			{ID: 3, WalletID: 2, WalletName: "SeaBank", CategoryName: "Transfer", Amount: 97000, Type: "income"},
 		},
 	}
-	msg = cancelSuccessMessage(transfer)
+	msg = cancelSuccessMessage(transfer, defaultPrefs)
 	for _, want := range []string{"Transfer sebesar Rp 97.000 dari BRI ke SeaBank dibatalkan", "Saldo BRI sekarang Rp 500.000", "saldo SeaBank sekarang Rp 45.000"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("transfer cancel message missing %q: %s", want, msg)
@@ -215,7 +215,7 @@ func TestDescribeTransaction(t *testing.T) {
 		CreatedAt: time.Date(2026, 12, 24, 7, 30, 0, 0, time.UTC), // 14.30 WIB
 	}
 	want := "24 Des 2026 14.30 WIB - Beli bakso (Makanan) · GoPay · -Rp 30.000"
-	if got := describeTransaction(item); got != want {
+	if got := describeTransaction(item, defaultPrefs); got != want {
 		t.Errorf("describeTransaction = %q, want %q", got, want)
 	}
 }

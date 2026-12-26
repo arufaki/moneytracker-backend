@@ -47,6 +47,14 @@ func main() {
 	if err := config.EnsureGoogleLoginCodesTable(config.DB); err != nil {
 		log.Fatal(err)
 	}
+	// Kolom currency/language wajib ada sebelum request pertama,
+	// termasuk saat AutoMigrate dilewati di Vercel.
+	if err := config.EnsureCurrencyColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
+	if err := config.EnsureLanguageColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
 
 	// Run migrations and seed default data
 	// (skipped on Vercel cold starts, see config.ShouldRunMigration)
@@ -89,6 +97,7 @@ func main() {
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
 	transactionCtrl := controllers.NewTransactionController(transactionSvc)
 	profileCtrl := controllers.NewProfileController(profileSvc)
+	currencyCtrl := controllers.NewCurrencyController(services.NewCurrencyService())
 
 	// Setup Gin router
 	r := gin.Default()
@@ -125,6 +134,7 @@ func main() {
 		AnalyticsController:   analyticsCtrl,
 		TransactionController: transactionCtrl,
 		ProfileController:     profileCtrl,
+		CurrencyController:    currencyCtrl,
 	})
 
 	// Start server

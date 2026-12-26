@@ -39,6 +39,12 @@ func (f *fakeProfileUserRepo) UpdateFields(id uint, fields map[string]interface{
 	if v, ok := fields["avatar_url"]; ok {
 		f.user.AvatarURL = v.(string)
 	}
+	if v, ok := fields["currency"]; ok {
+		f.user.Currency = v.(string)
+	}
+	if v, ok := fields["language"]; ok {
+		f.user.Language = v.(string)
+	}
 	return nil
 }
 
@@ -89,7 +95,7 @@ func TestGetProfileShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := body["data"]
-	wantKeys := []string{"id", "name", "email", "avatar_url", "is_verified", "created_at"}
+	wantKeys := []string{"id", "name", "email", "avatar_url", "currency", "language", "is_verified", "created_at"}
 	if len(data) != len(wantKeys) {
 		t.Errorf("keys=%v", data)
 	}
@@ -97,6 +103,10 @@ func TestGetProfileShape(t *testing.T) {
 		if _, ok := data[k]; !ok {
 			t.Errorf("field %q hilang dari %v", k, data)
 		}
+	}
+	// User lama tanpa currency/language: default IDR/id.
+	if data["currency"] != "IDR" || data["language"] != "id" {
+		t.Errorf("currency/language default=%v/%v", data["currency"], data["language"])
 	}
 	if data["avatar_url"] != "" || data["email"] != "fura@example.com" {
 		t.Errorf("data=%v", data)
@@ -206,5 +216,67 @@ func TestDeleteAvatarIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"avatar_url":""`) {
 		t.Errorf("body %s", w.Body)
+	}
+}
+
+// PATCH parsial: currency saja, language saja, kombinasi, dan
+// penolakan nilai di luar whitelist tanpa menyimpan sebagian.
+func TestPatchProfileCurrencyLanguage(t *testing.T) {
+	patch := func(r *gin.Engine, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/profile", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	repo := newRepo()
+	r := profileRouter(repo, &fakeAvatarStore{})
+
+	// Currency saja (lowercase dinormalisasi), nama tidak berubah.
+	if w := patch(r, `{"currency":"usd"}`); w.Code != http.StatusOK {
+		t.Fatalf("currency saja: status %d body %s", w.Code, w.Body)
+	}
+	if repo.user.Currency != "USD" || repo.user.Name != "Fura" {
+		t.Errorf("user=%+v", repo.user)
+	}
+	// Language saja.
+	if w := patch(r, `{"language":"EN"}`); w.Code != http.StatusOK {
+		t.Fatalf("language saja: status %d body %s", w.Code, w.Body)
+	}
+	if repo.user.Language != "en" || repo.user.Currency != "USD" {
+		t.Errorf("user=%+v", repo.user)
+	}
+	// Kombinasi name+currency+language; email tetap diabaikan.
+	w := patch(r, `{"name":"Nama Baru","currency":"JPY","language":"id","email":"jahat@example.com"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("kombinasi: status %d body %s", w.Code, w.Body)
+	}
+	if repo.user.Name != "Nama Baru" || repo.user.Currency != "JPY" || repo.user.Language != "id" ||
+		repo.user.Email != "fura@example.com" {
+		t.Errorf("user=%+v", repo.user)
+	}
+	var body map[string]map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["data"]["currency"] != "JPY" || body["data"]["language"] != "id" {
+		t.Errorf("respons=%v", body["data"])
+	}
+
+	// Nilai di luar whitelist -> 400, dan tidak ada field lain yang
+	// ikut tersimpan (patch sebagian invalid = tidak menyimpan apa pun).
+	for _, payload := range []string{
+		`{"currency":"XXX"}`, `{"currency":""}`, `{"currency":"US"}`,
+		`{"currency":"USD;DROP"}`, `{"language":"fr"}`, `{"language":""}`,
+		`{"language":"english"}`, `{"name":"Tidak Tersimpan","currency":"BTC"}`,
+		`{"name":"Tidak Tersimpan","language":"de"}`,
+	} {
+		if w := patch(r, payload); w.Code != http.StatusBadRequest {
+			t.Errorf("payload %s: status %d body %s", payload, w.Code, w.Body)
+		}
+		if repo.user.Name != "Nama Baru" || repo.user.Currency != "JPY" || repo.user.Language != "id" {
+			t.Errorf("payload %s ikut mengubah user: %+v", payload, repo.user)
+		}
 	}
 }

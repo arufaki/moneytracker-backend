@@ -13,7 +13,7 @@ import (
 
 type fakeAIService struct{ intent *models.ParsedIntent }
 
-func (f *fakeAIService) ParseIntentPrompt(string, []models.ChatHistoryItem, uint, []string, []string) (*models.ParsedIntent, error) {
+func (f *fakeAIService) ParseIntentPrompt(string, []models.ChatHistoryItem, uint, []string, []string, string) (*models.ParsedIntent, error) {
 	return f.intent, nil
 }
 func (f *fakeAIService) Close() {}

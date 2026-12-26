@@ -21,7 +21,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Beli bakso 30k pake GoPay"
 		mockAIService.ExpectedCalls = nil // reset mock
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -56,7 +56,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Beli makanan 50k pake GoPay"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -87,7 +87,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Gaji masuk 200k ke BCA"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -119,7 +119,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Dapat hadiah 50k ke ShopeePay"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -148,7 +148,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Donasi 10k dari Cash"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -186,7 +186,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Nonton 30k dari Cash"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{
@@ -227,7 +227,7 @@ func TestChat(t *testing.T) {
 
 		msg := "test error"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return((*models.ParsedIntent)(nil), errors.New("timeout")).Once()
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return((*models.ParsedIntent)(nil), errors.New("timeout")).Once()
 
 		w := DoRequest("POST", "/api/chat", map[string]interface{}{"message": msg}, "10.0.1.5")
 
@@ -246,7 +246,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Beli susu 25k, bensin 50k pake Cash"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentRecordTransaction,
 			Actions: []models.ParsedAction{
 				{Action: models.ActionAddTransaction, Amount: 25000, Type: "expense", Category: "Belanja", Wallet: "Cash", Description: "susu"},
@@ -268,7 +268,7 @@ func TestChat(t *testing.T) {
 
 		msg := "update saldo cash 0, saldo BRI 500k"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentManageWallet,
 			Actions: []models.ParsedAction{
 				{Action: models.ActionSetBalance, Wallet: "cash", Balance: 0},
@@ -294,7 +294,7 @@ func TestChat(t *testing.T) {
 
 		msg := "hapus wallet OldWallet"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentManageWallet,
 			Actions: []models.ParsedAction{
 				{Action: models.ActionDeleteWallet, Wallet: "OldWallet"},
@@ -314,7 +314,7 @@ func TestChat(t *testing.T) {
 
 		msg := "Halo"
 		mockAIService.ExpectedCalls = nil
-		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
+		mockAIService.On("ParseIntentPrompt", msg, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&models.ParsedIntent{
 			Intent: models.IntentConversation,
 			Reply:  "Halo! Saya Money Tracker AI.",
 		}, nil).Once()

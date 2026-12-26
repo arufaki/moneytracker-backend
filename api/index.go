@@ -46,6 +46,14 @@ func initApp() {
 	if err := config.EnsureGoogleLoginCodesTable(config.DB); err != nil {
 		log.Fatal(err)
 	}
+	// Kolom currency/language wajib ada sebelum request pertama,
+	// termasuk saat AutoMigrate dilewati di Vercel.
+	if err := config.EnsureCurrencyColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
+	if err := config.EnsureLanguageColumn(config.DB); err != nil {
+		log.Fatal(err)
+	}
 	if config.ShouldRunMigration() {
 		config.MigrateAndSeed(config.DB)
 	}
@@ -79,6 +87,7 @@ func initApp() {
 	analyticsCtrl := controllers.NewAnalyticsController(analyticsSvc)
 	transactionCtrl := controllers.NewTransactionController(transactionSvc)
 	profileCtrl := controllers.NewProfileController(profileSvc)
+	currencyCtrl := controllers.NewCurrencyController(services.NewCurrencyService())
 
 	// Swagger UI route
 	app.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
@@ -110,6 +119,7 @@ func initApp() {
 		AnalyticsController:   analyticsCtrl,
 		TransactionController: transactionCtrl,
 		ProfileController:     profileCtrl,
+		CurrencyController:    currencyCtrl,
 	})
 }
 

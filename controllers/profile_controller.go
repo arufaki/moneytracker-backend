@@ -33,19 +33,23 @@ func (ctrl *ProfileController) GetProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": profile})
 }
 
-// UpdateProfile hanya menerima perubahan nama. Field email (dan field
-// lain) yang dikirim klien diabaikan, tidak pernah mengubah email.
+// UpdateProfile menerima patch parsial name/currency/language
+// (salah satu atau kombinasi). Field email (dan field lain) yang
+// dikirim klien diabaikan, tidak pernah mengubah email.
 func (ctrl *ProfileController) UpdateProfile(c *gin.Context) {
 	userID := c.MustGet("userID").(uint)
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var body struct {
-		Name *string `json:"name"`
+		Name     *string `json:"name"`
+		Currency *string `json:"currency"`
+		Language *string `json:"language"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Name == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "nama wajib diisi"})
+	if err := c.ShouldBindJSON(&body); err != nil ||
+		(body.Name == nil && body.Currency == nil && body.Language == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nama, mata uang, atau bahasa wajib diisi"})
 		return
 	}
-	profile, err := ctrl.service.UpdateName(userID, *body.Name)
+	profile, err := ctrl.service.UpdateProfile(userID, body.Name, body.Currency, body.Language)
 	if err != nil {
 		respondProfileError(c, "UpdateProfile", err)
 		return
@@ -115,6 +119,8 @@ func (ctrl *ProfileController) DeleteAvatar(c *gin.Context) {
 func respondProfileError(c *gin.Context, op string, err error) {
 	switch {
 	case errors.Is(err, services.ErrInvalidName),
+		errors.Is(err, services.ErrInvalidCurrency),
+		errors.Is(err, services.ErrInvalidLanguage),
 		errors.Is(err, services.ErrAvatarInvalidType),
 		errors.Is(err, services.ErrAvatarTooManyPx):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

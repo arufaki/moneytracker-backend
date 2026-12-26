@@ -14,7 +14,7 @@ import (
 	"google.golang.org/genai"
 )
 
-const conversationPrompt = `Kamu adalah Money Tracker AI, asisten pencatat keuangan yang ramah dan membantu.
+var conversationPrompt = `Kamu adalah Money Tracker AI, asisten pencatat keuangan yang ramah dan membantu.
 Kamu membantu pengguna mencatat transaksi, mengatur wallet, dan memahami keuangannya lewat percakapan bahasa Indonesia sehari-hari.
 
 Selain transaksi dan pengaturan wallet, tangani juga pesan percakapan dengan intent "conversation":
@@ -96,15 +96,40 @@ Output: {"intent":"manage_wallet","actions":[{"action":"delete_wallet","wallet":
 
 PENTING: Hanya kembalikan RAW JSON tanpa markdown, tanpa backtick, tanpa penjelasan.`
 
-// helpReplyJSON is the /help reply as a JSON string literal, shared by every
-// prompt example so the help text cannot drift between them.
-const helpReplyJSON = `"Ini yang bisa saya lakukan:\n- Catat pengeluaran: contoh 'Beli mie ayam 15rb dari GoPay'\n- Catat pemasukan: contoh 'Gaji masuk 5jt ke BCA'\n- Tanya data keuangan: contoh 'Saldo GoPay berapa?', 'Pengeluaran bulan ini berapa?', '5 transaksi terakhir apa saja?'\n- Rincian pengeluaran: contoh 'Hari ini keluar berapa? Apa aja itu, tanpa transfer ya'\n- Terbesar & terkecil: contoh 'Pengeluaran terbesar dan terkecil hari ini buat apa?'\n- Jumlahkan saldo rekening: contoh 'Total saldo BCA + GoPay berapa?', 'Selisih saldo BCA dan GoPay berapa?'\n- Bandingkan: contoh 'Pemasukan vs pengeluaran bulan ini gimana?', 'Pengeluaran bulan ini vs bulan lalu?'\n- Pertanyaan lanjutan juga bisa: setelah bertanya, cukup tulis 'apa aja itu?', 'yang terbesar?', atau 'kalau tanpa transfer?'\n- Atur saldo wallet: contoh 'Update saldo GoPay 100rb'\n- Buat wallet baru: contoh 'Buat wallet Dana 50rb'\n- Transfer antar wallet: contoh 'Transfer 100rb dari BCA ke GoPay'\n- Lihat riwayat lengkap di halaman History, atau tanya 'transaksi terakhir' di sini\n- Batalkan transaksi terakhir: contoh 'Batalkan transaksi terakhir'\nCukup tulis dengan bahasa sehari-hari."`
+// helpReplyJSON is the /help reply as a JSON string literal, shared by
+// every prompt example so the help text cannot drift between them.
+// Teksnya sendiri di i18n.go (helpTextID/helpTextEN).
+var helpReplyJSON = jsonString(helpTextID)
+
+var helpReplyENJSON = jsonString(helpTextEN)
+
+func jsonString(v string) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// buildLanguageInstruction mengarahkan bahasa balasan Gemini sesuai
+// bahasa profil. Input user tetap boleh Indonesia/English; yang
+// diatur hanya field "reply" (obrolan umum/pertanyaan lanjutan
+// klarifikasi). Klasifikasi intent, nama wallet/kategori, dan format
+// JSON tidak berubah.
+func buildLanguageInstruction(lang string) string {
+	if lang == "en" {
+		return "BAHASA BALASAN (MENIMPA aturan bahasa di atas): pengguna memilih bahasa English. " +
+			"Field \"reply\" WAJIB ditulis dalam English, termasuk sapaan, perkenalan, klarifikasi nominal, dan panduan /help. " +
+			"Untuk /help, gunakan persis teks English berikut sebagai \"reply\": " + helpReplyENJSON + " " +
+			"Input pengguna boleh bahasa Indonesia atau English; klasifikasikan intent seperti biasa. " +
+			"Nama wallet dan kategori tetap persis seperti yang disebut pengguna/daftar nama, jangan diterjemahkan."
+	}
+	return "BAHASA BALASAN: pengguna memilih Bahasa Indonesia. Field \"reply\" ditulis dalam Bahasa Indonesia. " +
+		"Input pengguna boleh bahasa Indonesia atau English; klasifikasikan intent seperti biasa."
+}
 
 // extendedPrompt is appended AFTER systemPrompt and overrides its intent
 // enumeration: it adds query_finance and cancel_transaction, clarification and
 // future-plan handling, and the updated /help text. The multi-transaction,
 // two-action transfer, and manage_wallet rules above still apply unchanged.
-const extendedPrompt = `ATURAN TAMBAHAN (MENIMPA daftar intent di atas):
+var extendedPrompt = `ATURAN TAMBAHAN (MENIMPA daftar intent di atas):
 Daftar intent yang berlaku sekarang: "record_transaction", "manage_wallet", "query_finance", "cancel_transaction", "conversation", "unknown". Aturan multi-transaksi, transfer/top up 2 aksi, dan manage_wallet di atas tetap berlaku persis.
 
 1. "query_finance": pengguna BERTANYA tentang data keuangannya yang sudah tercatat (saldo, pemasukan, pengeluaran, budget, transaksi terakhir, daftar wallet/kategori, rincian, ringkasan, perbandingan). Untuk intent ini:
@@ -225,7 +250,7 @@ type AIService interface {
 	// walletNames and categoryNames are the user's existing names (names
 	// only, never balances) so the model reuses their exact spelling instead
 	// of creating near-duplicates.
-	ParseIntentPrompt(userMessage string, history []models.ChatHistoryItem, userID uint, walletNames, categoryNames []string) (*models.ParsedIntent, error)
+	ParseIntentPrompt(userMessage string, history []models.ChatHistoryItem, userID uint, walletNames, categoryNames []string, language string) (*models.ParsedIntent, error)
 	Close()
 }
 
@@ -314,7 +339,7 @@ func NewAIService(logRepo repositories.AILogRepository) AIService {
 	}
 }
 
-func (s *aiService) ParseIntentPrompt(userMessage string, history []models.ChatHistoryItem, userID uint, walletNames, categoryNames []string) (*models.ParsedIntent, error) {
+func (s *aiService) ParseIntentPrompt(userMessage string, history []models.ChatHistoryItem, userID uint, walletNames, categoryNames []string, language string) (*models.ParsedIntent, error) {
 	if s.client == nil {
 		return nil, fmt.Errorf("AI service is not configured")
 	}
@@ -323,7 +348,7 @@ func (s *aiService) ParseIntentPrompt(userMessage string, history []models.ChatH
 
 	config := &genai.GenerateContentConfig{
 		SystemInstruction: &genai.Content{
-			Parts: []*genai.Part{{Text: conversationPrompt + "\n\n" + systemPrompt + "\n\n" + extendedPrompt + "\n\n" + buildNamesContext(walletNames, categoryNames)}},
+			Parts: []*genai.Part{{Text: conversationPrompt + "\n\n" + systemPrompt + "\n\n" + extendedPrompt + "\n\n" + buildNamesContext(walletNames, categoryNames) + "\n\n" + buildLanguageInstruction(language)}},
 		},
 	}
 

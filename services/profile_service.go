@@ -16,7 +16,9 @@ var ErrInvalidName = errors.New("nama harus 1-100 karakter")
 
 type ProfileService interface {
 	GetProfile(userID uint) (*models.ProfileResponse, error)
-	UpdateName(userID uint, name string) (*models.ProfileResponse, error)
+	// UpdateProfile menerapkan patch parsial: hanya field non-nil
+	// yang diubah (name, currency, dan/atau language).
+	UpdateProfile(userID uint, name, currency, language *string) (*models.ProfileResponse, error)
 	// UploadAvatar memproses gambar mentah, mengunggah ke storage, lalu
 	// menyimpan URL publiknya. Objek lama dihapus best-effort setelah
 	// URL baru tersimpan di DB.
@@ -56,13 +58,36 @@ func (s *profileService) GetProfile(userID uint) (*models.ProfileResponse, error
 	return models.NewProfileResponse(user), nil
 }
 
-func (s *profileService) UpdateName(userID uint, name string) (*models.ProfileResponse, error) {
-	trimmed, err := ValidateProfileName(name)
-	if err != nil {
-		return nil, err
+func (s *profileService) UpdateProfile(userID uint, name, currency, language *string) (*models.ProfileResponse, error) {
+	// Validasi semua field dulu: patch yang sebagian invalid tidak
+	// boleh menyimpan sebagian lainnya. Hanya kolom name/currency/
+	// language yang disentuh; email tidak pernah diubah di sini.
+	fields := map[string]interface{}{}
+	if name != nil {
+		trimmed, err := ValidateProfileName(*name)
+		if err != nil {
+			return nil, err
+		}
+		fields["name"] = trimmed
 	}
-	// Hanya kolom name yang disentuh; email tidak pernah diubah di sini.
-	if err := s.userRepo.UpdateFields(userID, map[string]interface{}{"name": trimmed}); err != nil {
+	if currency != nil {
+		code, ok := NormalizeCurrency(*currency)
+		if !ok {
+			return nil, ErrInvalidCurrency
+		}
+		fields["currency"] = code
+	}
+	if language != nil {
+		lang, ok := NormalizeLanguage(*language)
+		if !ok {
+			return nil, ErrInvalidLanguage
+		}
+		fields["language"] = lang
+	}
+	if len(fields) == 0 {
+		return nil, ErrInvalidName
+	}
+	if err := s.userRepo.UpdateFields(userID, fields); err != nil {
 		return nil, err
 	}
 	return s.GetProfile(userID)

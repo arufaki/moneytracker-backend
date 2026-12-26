@@ -116,6 +116,41 @@ func ensureAvatarColumn(exec func(query string) error) error {
 	return nil
 }
 
+// currencyColumnDDL dan languageColumnDDL mengikuti pola
+// avatarColumnDDL: kolom users.currency (mata uang tampilan, default
+// IDR) dan users.language (bahasa tampilan, default id) dipilih GORM
+// di query auth/profile, jadi keduanya wajib ada sebelum request
+// pertama termasuk cold start Vercel. Baris lama terisi default.
+const currencyColumnDDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS currency varchar(3) NOT NULL DEFAULT 'IDR'"
+const languageColumnDDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS language varchar(2) NOT NULL DEFAULT 'id'"
+
+// EnsureCurrencyColumn / EnsureLanguageColumn menjalankan DDL di atas
+// dengan timeout; pemanggil harus gagal keras (log.Fatal) bila error,
+// sama seperti EnsureAvatarColumn.
+func EnsureCurrencyColumn(db *gorm.DB) error {
+	return ensureUserColumn(db, currencyColumnDDL, "users.currency")
+}
+
+func EnsureLanguageColumn(db *gorm.DB) error {
+	return ensureUserColumn(db, languageColumnDDL, "users.language")
+}
+
+func ensureUserColumn(db *gorm.DB, ddl, label string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return ensureColumn(func(query string) error {
+		return db.WithContext(ctx).Exec(query).Error
+	}, ddl, label)
+}
+
+// ensureColumn dipisah dari GORM agar bisa dites tanpa database.
+func ensureColumn(exec func(query string) error, ddl, label string) error {
+	if err := exec(ddl); err != nil {
+		return fmt.Errorf("ensure %s column: %w", label, err)
+	}
+	return nil
+}
+
 // googleLoginCodesTableDDL membuat tabel kode login Google sekali
 // pakai. Sama seperti avatarColumnDDL, ini dijalankan di setiap
 // startup termasuk cold start Vercel (AutoMigrate penuh dilewati di
@@ -171,6 +206,15 @@ func MigrateAndSeed(db *gorm.DB) {
 		log.Fatal("Failed to migrate database:", err)
 	}
 	fmt.Println("Database migrated successfully")
+
+	// AutoMigrate sudah menambah kolomnya; ensure idempoten ini menjaga
+	// default currency/language tetap ada walau tabel dibuat jalur lain.
+	if err := EnsureCurrencyColumn(db); err != nil {
+		log.Fatal(err)
+	}
+	if err := EnsureLanguageColumn(db); err != nil {
+		log.Fatal(err)
+	}
 
 	// Seed Categories default jika tabel masih kosong
 	var categoryCount int64
