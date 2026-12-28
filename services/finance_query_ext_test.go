@@ -433,3 +433,47 @@ func TestFirstTransactionMonth(t *testing.T) {
 		t.Errorf("firstTransactionMonth(empty) = %v, want nil", got)
 	}
 }
+
+func TestDailyExpensesExcludeTransfers(t *testing.T) {
+	db := financeTestDB(t)
+	seed := seedFinance(t, db)
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, jakartaLocation)
+	svc := &analyticsService{db: db}
+
+	// Real spending today and yesterday; a transfer today and income
+	// today must not count. 27 Dec 17:30 UTC is already 28 Dec in
+	// Jakarta, so it lands on today, not yesterday.
+	addTx(t, db, seed.bca, seed.makanan, 10000, "expense", "Bensin", time.Date(2026, 12, 28, 8, 0, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.makanan, 5000, "expense", "Tengah malam", time.Date(2026, 12, 27, 17, 30, 0, 0, time.UTC))
+	addTx(t, db, seed.bca, seed.transportasi, 20000, "expense", "Maitos", time.Date(2026, 12, 27, 12, 0, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.transferOut, 200000, "expense", "Transfer ke GoPay", time.Date(2026, 12, 28, 8, 30, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.gaji, 5000000, "income", "Gaji", time.Date(2026, 12, 28, 7, 0, 0, 0, jakartaLocation))
+	// Outside the 14-day window (ends 28 Dec, starts 15 Dec).
+	addTx(t, db, seed.bca, seed.makanan, 99000, "expense", "Lama", time.Date(2026, 12, 14, 12, 0, 0, 0, jakartaLocation))
+
+	daily, err := svc.dailyExpenses(7, 12, 2026, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(daily) != 14 || daily[0].Date != "2026-12-15" || daily[13].Date != "2026-12-28" {
+		t.Fatalf("window = %+v, want 14 days 2026-12-15..2026-12-28", daily)
+	}
+	if daily[13].Total != 15000 {
+		t.Errorf("today total = %v, want 15000 (transfer excluded)", daily[13].Total)
+	}
+	if daily[12].Date != "2026-12-27" || daily[12].Total != 20000 {
+		t.Errorf("yesterday = %+v, want 2026-12-27 total 20000", daily[12])
+	}
+	if daily[0].Total != 0 {
+		t.Errorf("zero day total = %v, want 0", daily[0].Total)
+	}
+
+	// Past month: window ends at that month's last day.
+	past, err := svc.dailyExpenses(7, 11, 2026, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if past[13].Date != "2026-11-30" || past[0].Date != "2026-11-17" {
+		t.Errorf("past window = %s..%s, want 2026-11-17..2026-11-30", past[0].Date, past[13].Date)
+	}
+}

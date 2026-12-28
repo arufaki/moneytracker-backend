@@ -100,6 +100,11 @@ func (s *analyticsService) GetMonthlySummary(userID uint, month int, year int) (
 		return nil, fmt.Errorf("failed to query first transaction: %w", err)
 	}
 
+	daily, err := s.dailyExpenses(userID, month, year, time.Now())
+	if err != nil {
+		return nil, err
+	}
+
 	return &models.MonthlySummary{
 		Month:                 month,
 		Year:                  year,
@@ -108,7 +113,56 @@ func (s *analyticsService) GetMonthlySummary(userID uint, month int, year int) (
 		NetBalance:            netBalance,
 		Breakdown:             breakdown,
 		FirstTransactionMonth: firstTransactionMonth(firstTx),
+		DailyExpenses:         daily,
 	}, nil
+}
+
+const dailyExpenseDays = 14
+
+// dailyExpenses returns real spending per day for the 14 days ending at
+// the selected month's last day, or today (Asia/Jakarta) when the
+// selected month is the current one, oldest first and zero-filled.
+// Transfers/top-ups between the user's own wallets are not spending,
+// consistent with the chat queries. One bounded query over the window;
+// bucketing happens in Go so day boundaries follow Asia/Jakarta on any
+// database driver.
+func (s *analyticsService) dailyExpenses(userID uint, month, year int, now time.Time) ([]models.DailyExpense, error) {
+	localNow := now.In(jakartaLocation)
+	monthStart := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, jakartaLocation)
+	end := monthStart.AddDate(0, 1, 0) // exclusive: first day of next month
+	todayStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, jakartaLocation)
+	if todayEnd := todayStart.AddDate(0, 0, 1); todayEnd.Before(end) {
+		end = todayEnd
+	}
+	start := end.AddDate(0, 0, -dailyExpenseDays)
+
+	type row struct {
+		CreatedAt time.Time
+		Amount    float64
+	}
+	var rows []row
+	if err := s.db.Table("transactions").
+		Select("transactions.created_at, transactions.amount").
+		Joins("JOIN wallets ON wallets.id = transactions.wallet_id").
+		Joins("LEFT JOIN categories ON categories.id = transactions.category_id").
+		Where("transactions.type = ? AND transactions.created_at >= ? AND transactions.created_at < ? AND wallets.user_id = ?", "expense", start, end, userID).
+		Where(excludeTransferSQL).
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("failed to query daily expenses: %w", err)
+	}
+
+	daily := make([]models.DailyExpense, dailyExpenseDays)
+	for i := range daily {
+		daily[i].Date = start.AddDate(0, 0, i).Format("2006-01-02")
+	}
+	for _, r := range rows {
+		day := r.CreatedAt.In(jakartaLocation)
+		index := int(time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, jakartaLocation).Sub(start).Hours() / 24)
+		if index >= 0 && index < dailyExpenseDays {
+			daily[index].Total += r.Amount
+		}
+	}
+	return daily, nil
 }
 
 // firstTransactionMonth formats the earliest transaction timestamp as
