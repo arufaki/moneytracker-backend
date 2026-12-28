@@ -594,3 +594,54 @@ func TestCorrectionRequiresExplicitMessage(t *testing.T) {
 		t.Error("explicitCorrection misclassifies a known phrasing")
 	}
 }
+
+func TestListTransactionsByDate(t *testing.T) {
+	db := financeTestDB(t)
+	seed := seedFinance(t, db)
+	svc := &transactionService{db: db}
+
+	// 28 Dec Jakarta: two real expenses (one just after midnight Jakarta,
+	// still 27 Dec in UTC), one transfer and one income that must not
+	// appear. 27 Dec Jakarta: one expense for the neighbouring day.
+	addTx(t, db, seed.bca, seed.transportasi, 10000, "expense", "Beli bensin", time.Date(2026, 12, 28, 8, 0, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.makanan, 20000, "expense", "Beli maitos", time.Date(2026, 12, 27, 17, 30, 0, 0, time.UTC))
+	addTx(t, db, seed.bca, seed.transferOut, 200000, "expense", "Transfer ke GoPay", time.Date(2026, 12, 28, 9, 0, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.gaji, 5000000, "income", "Gaji", time.Date(2026, 12, 28, 7, 0, 0, 0, jakartaLocation))
+	addTx(t, db, seed.bca, seed.makanan, 10000, "expense", "Beli kue dadar", time.Date(2026, 12, 27, 12, 0, 0, 0, jakartaLocation))
+
+	day, err := svc.ListTransactions(7, 100, 0, "2026-12-28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day.Total != 2 || len(day.Data) != 2 {
+		t.Fatalf("2026-12-28 = total %d data %+v, want 2 real expenses", day.Total, day.Data)
+	}
+	if day.Data[0].Description != "Beli bensin" || day.Data[1].Description != "Beli maitos" {
+		t.Errorf("2026-12-28 items = %+v, want bensin then maitos (newest first)", day.Data)
+	}
+
+	prev, err := svc.ListTransactions(7, 100, 0, "2026-12-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev.Total != 1 || prev.Data[0].Description != "Beli kue dadar" {
+		t.Errorf("2026-12-27 = %+v, want only kue dadar", prev.Data)
+	}
+
+	empty, err := svc.ListTransactions(7, 100, 0, "2026-12-26")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Total != 0 || len(empty.Data) != 0 {
+		t.Errorf("2026-12-26 = %+v, want empty", empty)
+	}
+
+	// Without a date the full history is unchanged (transfer included).
+	all, err := svc.ListTransactions(7, 100, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Total != 5 {
+		t.Errorf("no-date total = %d, want 5", all.Total)
+	}
+}
