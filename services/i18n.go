@@ -128,6 +128,7 @@ const helpTextID = "Ini yang bisa saya lakukan:\n" +
 	"- Buat wallet baru: contoh 'Buat wallet Dana 50rb'\n" +
 	"- Transfer antar wallet: contoh 'Transfer 100rb dari BCA ke GoPay'\n" +
 	"- Lihat riwayat lengkap di halaman History, atau tanya 'transaksi terakhir' di sini\n" +
+	"- Ralat transaksi: contoh 'Ralat, beli matrai tadi 12k harganya'\n" +
 	"- Batalkan transaksi terakhir: contoh 'Batalkan transaksi terakhir'\n" +
 	"Cukup tulis dengan bahasa sehari-hari."
 
@@ -144,6 +145,7 @@ const helpTextEN = "Here's what I can do:\n" +
 	"- Create a new wallet: e.g. 'Buat wallet Dana 50rb'\n" +
 	"- Transfer between wallets: e.g. 'Transfer 100rb dari BCA ke GoPay'\n" +
 	"- See the full history on the History page, or ask for 'transaksi terakhir' here\n" +
+	"- Correct a transaction: e.g. 'Ralat, beli matrai tadi 12k harganya'\n" +
 	"- Cancel the last transaction: e.g. 'Batalkan transaksi terakhir'\n" +
 	"Just write in everyday language, Indonesian or English."
 

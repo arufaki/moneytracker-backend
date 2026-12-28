@@ -371,6 +371,53 @@ func (s *transactionService) ProcessChatMessage(userID uint, userMessage string,
 			ParsedIntent:  intent,
 		}, nil
 
+	case models.IntentCorrectTransaction:
+		// Latest message only: history must not authorise a correction.
+		if !explicitCorrection(userMessage) {
+			return &models.ChatResponse{
+				Success:      false,
+				Message:      p.t("Untuk meralat transaksi, tulis eksplisit misalnya 'ralat, beli matrai tadi 12k harganya'.", "To correct a transaction, write it explicitly, e.g. 'ralat, beli matrai tadi 12k harganya'."),
+				ParsedIntent: intent,
+			}, nil
+		}
+		if len(intent.Actions) != 1 || intent.Actions[0].Action != models.ActionCorrectTransaction ||
+			!validMoneyAmount(intent.Actions[0].Amount, false) {
+			return &models.ChatResponse{
+				Success:      false,
+				Message:      p.t("Nominal ralatnya berapa? Sebutkan harga yang benar, misalnya 'ralat, beli matrai tadi 12k harganya'.", "What's the corrected amount? Mention the right price, e.g. 'ralat, beli matrai tadi 12k harganya'."),
+				ParsedIntent: intent,
+			}, nil
+		}
+		result, err := s.correctTransaction(userID, intent.Actions[0])
+		if err != nil {
+			msg, known := correctionErrorMessage(err, result, p)
+			if !known {
+				return nil, err
+			}
+			return &models.ChatResponse{
+				Success:      false,
+				Message:      msg,
+				ParsedIntent: intent,
+			}, nil
+		}
+		dp := s.displayPrefsFor(userID)
+		title := strings.TrimSpace(result.Transaction.Description)
+		if title == "" {
+			title = p.t("Transaksi", "Transaction")
+		}
+		updatedWallet := result.Wallet
+		return &models.ChatResponse{
+			Success: true,
+			Message: dp.f(
+				"Sudah diralat: %s %s → %s. Saldo %s sekarang %s.",
+				"Corrected: %s %s → %s. Your %s balance is now %s.",
+				title, dp.money(result.OldAmount), dp.money(result.NewAmount),
+				updatedWallet.Name, dp.money(updatedWallet.Balance)),
+			Transaction:   &result.Transaction,
+			UpdatedWallet: &updatedWallet,
+			ParsedIntent:  intent,
+		}, nil
+
 	case models.IntentConversation:
 		msg := truncateRunes(strings.TrimSpace(intent.Reply), maxReplyRunes)
 		if msg == "" {

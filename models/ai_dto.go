@@ -14,17 +14,22 @@ const (
 	ActionSetBalance     ActionType = "set_balance"
 	ActionCreateWallet   ActionType = "create_wallet"
 	ActionDeleteWallet   ActionType = "delete_wallet"
+	// ActionCorrectTransaction fixes an already-recorded transaction
+	// (amount, and optionally description/category/wallet). Target
+	// names the transaction to fix; Amount is the new amount.
+	ActionCorrectTransaction ActionType = "correct_transaction"
 )
 
 type IntentType string
 
 const (
-	IntentRecordTransaction IntentType = "record_transaction"
-	IntentManageWallet      IntentType = "manage_wallet"
-	IntentQueryFinance      IntentType = "query_finance"
-	IntentCancelTransaction IntentType = "cancel_transaction"
-	IntentUnknown           IntentType = "unknown"
-	IntentConversation      IntentType = "conversation"
+	IntentRecordTransaction  IntentType = "record_transaction"
+	IntentManageWallet       IntentType = "manage_wallet"
+	IntentQueryFinance       IntentType = "query_finance"
+	IntentCancelTransaction  IntentType = "cancel_transaction"
+	IntentCorrectTransaction IntentType = "correct_transaction"
+	IntentUnknown            IntentType = "unknown"
+	IntentConversation       IntentType = "conversation"
 )
 
 // FinanceQuery describes a read-only question about the user's recorded
@@ -70,6 +75,11 @@ type ParsedAction struct {
 	Category    string          `json:"category,omitempty"`
 	Wallet      string          `json:"wallet,omitempty"`
 	Description string          `json:"description,omitempty"`
+	// Target identifies the recorded transaction a correction refers
+	// to, by words from its description (e.g. "matrai"). Empty means
+	// the most recent transaction. Only for correct_transaction;
+	// Description then optionally carries the replacement description.
+	Target string `json:"target,omitempty"`
 }
 
 type ParsedIntent struct {

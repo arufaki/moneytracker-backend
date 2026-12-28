@@ -88,6 +88,23 @@ func explicitCancel(userMessage string) bool {
 	return false
 }
 
+// explicitCorrection reports whether the user's latest message clearly
+// asks to fix an already-recorded transaction. History never counts:
+// only the latest message is inspected, same as cancel/delete guards.
+func explicitCorrection(userMessage string) bool {
+	msg := strings.ToLower(userMessage)
+	for _, verb := range []string{
+		"ralat", "koreksi", "ubah", "ganti", "salah harga", "salah input",
+		"salah nominal", "sebenarnya", "ternyata", "edit transaksi",
+		"perbaiki", "correct", "fix the", "change the",
+	} {
+		if strings.Contains(msg, verb) {
+			return true
+		}
+	}
+	return false
+}
+
 const (
 	// maxChatHistoryItems / maxChatHistoryRunes bound the conversation
 	// history the client may send for follow-up classification.

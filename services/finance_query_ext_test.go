@@ -477,3 +477,120 @@ func TestDailyExpensesExcludeTransfers(t *testing.T) {
 		t.Errorf("past window = %s..%s, want 2026-11-17..2026-11-30", past[0].Date, past[13].Date)
 	}
 }
+
+func TestCorrectTransactionByName(t *testing.T) {
+	db := financeTestDB(t)
+	seed := seedFinance(t, db)
+	// Screenshot scenario: matrai 10k recorded, then bensin 10k, then
+	// "Ralat, beli matrai tadi 12k harganya" must fix the matrai, not
+	// the most recent bensin. Wallet balance already reflects both.
+	if err := db.Model(&models.Wallet{}).Where("id = ?", seed.bca.ID).
+		Update("balance", 980000).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := jakartaNoon(0)
+	addTx(t, db, seed.bca, seed.makanan, 10000, "expense", "Beli matrai", now.Add(-time.Hour))
+	addTx(t, db, seed.bca, seed.transportasi, 10000, "expense", "Beli bensin", now)
+
+	svc := &transactionService{db: db}
+	result, err := svc.correctTransaction(7, models.ParsedAction{
+		Action: models.ActionCorrectTransaction, Target: "matrai", Amount: 12000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OldAmount != 10000 || result.NewAmount != 12000 {
+		t.Errorf("amounts = %v -> %v, want 10000 -> 12000", result.OldAmount, result.NewAmount)
+	}
+	if result.Transaction.Description != "Beli matrai" || result.Transaction.Amount != 12000 {
+		t.Errorf("corrected tx = %+v, want Beli matrai 12000", result.Transaction)
+	}
+	if result.Wallet.Balance != 978000 {
+		t.Errorf("wallet balance = %v, want 978000 (extra 2000 deducted)", result.Wallet.Balance)
+	}
+	var bensin models.Transaction
+	if err := db.Where("description = ?", "Beli bensin").First(&bensin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if bensin.Amount != 10000 {
+		t.Errorf("bensin amount = %v, want untouched 10000", bensin.Amount)
+	}
+}
+
+func TestCorrectTransactionAmbiguousAndTransfer(t *testing.T) {
+	db := financeTestDB(t)
+	seed := seedFinance(t, db)
+	now := jakartaNoon(0)
+	addTx(t, db, seed.bca, seed.makanan, 10000, "expense", "Beli kue dadar", now.Add(-2*time.Hour))
+	addTx(t, db, seed.bca, seed.makanan, 15000, "expense", "Beli kue lapis", now.Add(-time.Hour))
+	svc := &transactionService{db: db}
+
+	result, err := svc.correctTransaction(7, models.ParsedAction{
+		Action: models.ActionCorrectTransaction, Target: "kue", Amount: 12000,
+	})
+	if err != ErrCorrectionAmbiguous || result == nil || len(result.Candidates) != 2 {
+		t.Errorf("ambiguous kue: err=%v result=%+v, want ErrCorrectionAmbiguous with 2 candidates", err, result)
+	}
+
+	if _, err := svc.correctTransaction(7, models.ParsedAction{
+		Action: models.ActionCorrectTransaction, Target: "tidakada", Amount: 12000,
+	}); err != ErrCorrectionNotFound {
+		t.Errorf("missing target err = %v, want ErrCorrectionNotFound", err)
+	}
+
+	addTx(t, db, seed.bca, seed.transferOut, 200000, "expense", "Transfer ke GoPay", now)
+	if _, err := svc.correctTransaction(7, models.ParsedAction{
+		Action: models.ActionCorrectTransaction, Target: "", Amount: 150000,
+	}); err != ErrCorrectionTransfer {
+		t.Errorf("transfer correction err = %v, want ErrCorrectionTransfer", err)
+	}
+}
+
+func TestCorrectTransactionInsufficientBalance(t *testing.T) {
+	db := financeTestDB(t)
+	seed := seedFinance(t, db)
+	if err := db.Model(&models.Wallet{}).Where("id = ?", seed.gopay.ID).
+		Update("balance", 5000).Error; err != nil {
+		t.Fatal(err)
+	}
+	addTx(t, db, seed.gopay, seed.makanan, 10000, "expense", "Beli kopi", jakartaNoon(0))
+	svc := &transactionService{db: db}
+	if _, err := svc.correctTransaction(7, models.ParsedAction{
+		Action: models.ActionCorrectTransaction, Target: "kopi", Amount: 20000,
+	}); err != ErrCorrectionInsufficient {
+		t.Errorf("err = %v, want ErrCorrectionInsufficient", err)
+	}
+	var wallet models.Wallet
+	if err := db.First(&wallet, seed.gopay.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if wallet.Balance != 5000 {
+		t.Errorf("balance changed to %v despite refusal", wallet.Balance)
+	}
+}
+
+func TestCorrectionRequiresExplicitMessage(t *testing.T) {
+	intent := &models.ParsedIntent{
+		Intent: models.IntentCorrectTransaction,
+		Actions: []models.ParsedAction{{
+			Action: models.ActionCorrectTransaction, Target: "matrai", Amount: 12000,
+		}},
+	}
+	svc := chatSvc(intent, &fakeWalletRepo{wallet: &models.Wallet{ID: 1, UserID: 7, Name: "Cash", Balance: 100000}})
+	history := []models.ChatHistoryItem{{Role: "user", Content: "ralat, beli matrai tadi 12k harganya"}}
+	// History says ralat, latest message does not: must not execute
+	// (db is nil in chatSvc, so reaching the DB would panic/error).
+	resp, err := svc.ProcessChatMessage(7, "apa aja itu?", history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success {
+		t.Errorf("correction authorised by history alone: %+v", resp)
+	}
+	if !explicitCorrection("Ralat, beli matrai tadi 12k harganya") ||
+		!explicitCorrection("ubah transaksi terakhir jadi 15rb") ||
+		!explicitCorrection("yang bensin tadi sebenarnya 12k") ||
+		explicitCorrection("beli bensin 10k cash") {
+		t.Error("explicitCorrection misclassifies a known phrasing")
+	}
+}
