@@ -16,7 +16,7 @@ import (
 
 type TransactionService interface {
 	ProcessChatMessage(userID uint, userMessage string, history []models.ChatHistoryItem) (*models.ChatResponse, error)
-	ListTransactions(userID uint, limit, offset int, date string) (*models.TransactionListResponse, error)
+	ListTransactions(userID uint, limit, offset int) (*models.TransactionListResponse, error)
 	CancelTransaction(userID, transactionID uint) (*models.CancelTransactionResult, error)
 }
 

@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"strconv"
-	"time"
 
 	"money-tracker-ai/services"
 
@@ -20,11 +19,9 @@ func NewTransactionController(service services.TransactionService) *TransactionC
 	return &TransactionController{service: service}
 }
 
-// ListTransactions handles GET /api/transactions?limit=&offset=&date=.
+// ListTransactions handles GET /api/transactions?limit=&offset=.
 // Default limit is 20, maximum 100 (larger values are capped); offset
 // defaults to 0. Non-numeric or negative values are rejected with 400.
-// An optional date ("YYYY-MM-DD") returns only that Asia/Jakarta day's
-// real expenses (no transfers/top-ups), for the daily chart detail.
 func (ctrl *TransactionController) ListTransactions(c *gin.Context) {
 	userID := c.MustGet("userID").(uint)
 
@@ -51,15 +48,7 @@ func (ctrl *TransactionController) ListTransactions(c *gin.Context) {
 		offset = parsed
 	}
 
-	date := c.Query("date")
-	if date != "" {
-		if _, err := time.Parse("2006-01-02", date); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Parameter date harus berformat YYYY-MM-DD."})
-			return
-		}
-	}
-
-	result, err := ctrl.service.ListTransactions(userID, limit, offset, date)
+	result, err := ctrl.service.ListTransactions(userID, limit, offset)
 	if err != nil {
 		log.Printf("[ERROR] ListTransactions: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})

@@ -167,48 +167,9 @@ func (s *transactionService) historyBaseQuery(userID uint) *gorm.DB {
 		Where("wallets.user_id = ?", userID)
 }
 
-// ListTransactions returns one page of the user's transaction history, newest
-// first. Limit/offset/date are validated by the controller. A non-empty
-// date ("YYYY-MM-DD") narrows the list to that Asia/Jakarta day's real
-// expenses only (transfers/top-ups excluded), matching the daily chart.
-// The day filter runs in Go over a widened window, like dailyExpenses, so
-// Jakarta boundaries hold on any database driver.
-func (s *transactionService) ListTransactions(userID uint, limit, offset int, date string) (*models.TransactionListResponse, error) {
-	if date != "" {
-		dayStart, _ := time.ParseInLocation("2006-01-02", date, jakartaLocation)
-		rows := make([]models.TransactionListItem, 0)
-		if err := s.historyBaseQuery(userID).
-			Select(historySelect).
-			Where("transactions.type = ? AND transactions.created_at >= ? AND transactions.created_at < ?",
-				string(models.TransactionTypeExpense),
-				dayStart.AddDate(0, 0, -1), dayStart.AddDate(0, 0, 2)).
-			Where(excludeTransferSQL).
-			Order("transactions.created_at DESC, transactions.id DESC").
-			Scan(&rows).Error; err != nil {
-			return nil, fmt.Errorf("failed to list transactions: %w", err)
-		}
-		items := make([]models.TransactionListItem, 0, len(rows))
-		for _, row := range rows {
-			if row.CreatedAt.In(jakartaLocation).Format("2006-01-02") == date {
-				items = append(items, row)
-			}
-		}
-		total := int64(len(items))
-		if offset > len(items) {
-			offset = len(items)
-		}
-		items = items[offset:]
-		if limit < len(items) {
-			items = items[:limit]
-		}
-		return &models.TransactionListResponse{
-			Data:   items,
-			Total:  total,
-			Limit:  limit,
-			Offset: offset,
-		}, nil
-	}
-
+// ListTransactions returns one page of the user's transaction history,
+// newest first. Limit/offset are validated by the controller.
+func (s *transactionService) ListTransactions(userID uint, limit, offset int) (*models.TransactionListResponse, error) {
 	var total int64
 	if err := s.historyBaseQuery(userID).Count(&total).Error; err != nil {
 		return nil, fmt.Errorf("failed to count transactions: %w", err)

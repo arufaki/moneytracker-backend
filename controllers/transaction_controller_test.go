@@ -16,7 +16,6 @@ import (
 type stubTransactionService struct {
 	listLimit   int
 	listOffset  int
-	listDate    string
 	cancelErr   error
 	cancelledID uint
 }
@@ -25,10 +24,9 @@ func (s *stubTransactionService) ProcessChatMessage(userID uint, userMessage str
 	return nil, nil
 }
 
-func (s *stubTransactionService) ListTransactions(userID uint, limit, offset int, date string) (*models.TransactionListResponse, error) {
+func (s *stubTransactionService) ListTransactions(userID uint, limit, offset int) (*models.TransactionListResponse, error) {
 	s.listLimit = limit
 	s.listOffset = offset
-	s.listDate = date
 	return &models.TransactionListResponse{
 		Data:   []models.TransactionListItem{},
 		Total:  0,
@@ -76,9 +74,6 @@ func TestListTransactionsParams(t *testing.T) {
 		{"/api/transactions?limit=abc", http.StatusBadRequest, 0, 0},
 		{"/api/transactions?offset=-1", http.StatusBadRequest, 0, 0},
 		{"/api/transactions?offset=xyz", http.StatusBadRequest, 0, 0},
-		{"/api/transactions?date=2026-12-28", http.StatusOK, 20, 0},
-		{"/api/transactions?date=28-12-2026", http.StatusBadRequest, 0, 0},
-		{"/api/transactions?date=2026-13-01", http.StatusBadRequest, 0, 0},
 	}
 	for _, tc := range cases {
 		stub := &stubTransactionService{}
